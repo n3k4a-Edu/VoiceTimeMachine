@@ -10,7 +10,7 @@ import { DATA_DIR } from "@main/utils/constants";
 import { mkdir, readdir, readFile, rename, rm, unlink, writeFile } from "fs/promises";
 import { join } from "path";
 
-import { bufferedMs, BufferState, Chunk, chunkEnd, createBufferState, lastRecordedEnd, OpenRange, roomsLabel } from "./buffer";
+import { BufferState, Chunk, chunkEnd, createBufferState, lastRecordedEnd, OpenRange, recordedMsBetween, roomsLabel } from "./buffer";
 import type { Participant, RecoveryInfo, ReplayConfig, ReplayEvent, Room } from "./types";
 
 const SPOOL_DIR = join(DATA_DIR, "voiceTimeMachine", "spool");
@@ -26,6 +26,8 @@ interface SpoolMeta {
     rooms: Room[];
     baseline: ReplayEvent[];
     participants: Participant[];
+    // Everything before this was already saved by automatic saving
+    autoSavedUntil?: number;
 }
 
 interface Pending {
@@ -80,7 +82,7 @@ async function writeAtomic(file: string, data: string | Buffer) {
     await rename(`${file}.tmp`, file);
 }
 
-async function flushNow(state: BufferState, participants: Map<string, Participant>, config: ReplayConfig) {
+async function flushNow(state: BufferState, participants: Map<string, Participant>, config: ReplayConfig, autoSavedUntil: number) {
     await mkdir(RUN_DIR, { recursive: true });
 
     const batch = pending;
@@ -99,7 +101,8 @@ async function flushNow(state: BufferState, participants: Map<string, Participan
         viewerPlayback: state.viewerPlayback,
         rooms: state.rooms,
         baseline: [...state.baseline.values()],
-        participants: [...participants.values()]
+        participants: [...participants.values()],
+        autoSavedUntil
     };
     await writeAtomic(join(RUN_DIR, "state.json"), JSON.stringify(meta));
 
@@ -110,9 +113,9 @@ async function flushNow(state: BufferState, participants: Map<string, Participan
     }
 }
 
-export function flushSpool(state: BufferState, participants: Map<string, Participant>, config: ReplayConfig) {
+export function flushSpool(state: BufferState, participants: Map<string, Participant>, config: ReplayConfig, autoSavedUntil: number) {
     // Flushes never overlap, and a failed one only costs the audio of that interval
-    flushChain = flushChain.then(() => flushNow(state, participants, config)).catch(() => { });
+    flushChain = flushChain.then(() => flushNow(state, participants, config, autoSavedUntil)).catch(() => { });
     return flushChain;
 }
 
@@ -152,7 +155,10 @@ export async function findRecovery(): Promise<{ dir: string; info: RecoveryInfo;
         const meta = await readSpoolMeta(dir);
         const age = meta ? Date.now() - meta.savedAt : Infinity;
         const state = { ...createBufferState(), recorded: meta ? rangesUpTo(meta.recorded, meta.savedAt) : [] };
-        const seconds = meta ? bufferedMs(state, lastRecordedEnd(state), meta.config.maxSeconds * 1000) / 1000 : 0;
+        const end = lastRecordedEnd(state);
+        // Only audio that automatic saving did not already save is worth recovering
+        const from = Math.max(meta?.autoSavedUntil ?? 0, end - (meta?.config.maxSeconds ?? 0) * 1000);
+        const seconds = meta ? recordedMsBetween(state, from, end) / 1000 : 0;
 
         if (!meta || age > MAX_RECOVERY_AGE_MS || seconds < 1) {
             await rm(dir, { recursive: true, force: true }).catch(() => { });
@@ -194,7 +200,13 @@ export async function loadRecovery(dir: string) {
     }
     state.events.sort((a, b) => a.t - b.t);
 
-    return { state, config: meta.config, participants: new Map(meta.participants.map(p => [p.id, p])), endMs: lastRecordedEnd(state) };
+    return {
+        state,
+        config: meta.config,
+        participants: new Map(meta.participants.map(p => [p.id, p])),
+        endMs: lastRecordedEnd(state),
+        autoSavedUntil: meta.autoSavedUntil ?? 0
+    };
 }
 
 export async function deleteRecovery(dir: string) {
