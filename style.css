@@ -1543,3 +1543,339 @@
 .vc-vr-quality-warning {
     color: var(--text-feedback-warning, #f0b232);
 }
+
+/* Timeline / Chat tabs */
+.vc-vr-tabs {
+    display: flex;
+    flex-shrink: 0;
+    gap: 4px;
+    padding: 0 16px;
+    border-bottom: 1px solid var(--border-subtle);
+}
+
+.vc-vr-tab {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-height: 38px;
+    padding: 0 12px;
+    border: none;
+    border-bottom: 2px solid transparent;
+    background: none;
+    color: var(--text-muted);
+    font-size: 14px;
+    font-weight: 600;
+    cursor: pointer;
+}
+
+.vc-vr-tab:hover {
+    color: var(--text-default);
+}
+
+.vc-vr-tab-on {
+    border-image: var(--vr-accent-image, linear-gradient(var(--brand-500), var(--brand-500))) 1;
+    color: var(--text-strong);
+}
+
+.vc-vr-tab:focus-visible {
+    outline: 2px solid var(--focus-primary, var(--brand-500));
+    outline-offset: -2px;
+}
+
+/* Chat on the timeline */
+.vc-vr-band-typing,
+.vc-vr-swatch-typing {
+    background: repeating-linear-gradient(90deg, var(--text-muted) 0 3px, transparent 3px 7px);
+    opacity: 0.6;
+}
+
+.vc-vr-band-typing {
+    position: absolute;
+    bottom: 3px;
+    height: 3px;
+    border-radius: 2px;
+}
+
+.vc-vr-chat-marker {
+    position: absolute;
+    bottom: 2px;
+    z-index: 2;
+    display: grid;
+    place-items: center;
+    width: 20px;
+    height: 20px;
+    padding: 0;
+    border: 1px solid var(--border-subtle);
+    border-radius: 50%;
+    background: var(--background-base-lowest, #111214);
+    color: var(--text-default);
+    cursor: pointer;
+    transform: translateX(-50%);
+    transition: transform 100ms ease;
+}
+
+.vc-vr-chat-marker-deleted {
+    color: var(--text-feedback-critical, #f23f43);
+}
+
+.vc-vr-chat-marker:hover,
+.vc-vr-chat-marker:focus-visible {
+    outline: none;
+    transform: translateX(-50%) scale(1.25);
+}
+
+/* Chat tab */
+.vc-vr-chat {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    min-height: 0;
+}
+
+.vc-vr-chat-list {
+    flex: 1;
+    min-height: 0;
+    margin: 0;
+    padding: 8px 0;
+    overflow-y: auto;
+    list-style: none;
+}
+
+.vc-vr-chat-message {
+    display: grid;
+    grid-template-columns: 36px minmax(0, 1fr);
+    gap: 12px;
+    padding: 6px 16px;
+    transition: opacity 150ms ease, background-color 150ms ease;
+}
+
+.vc-vr-chat-message:hover {
+    background: var(--background-mod-subtle);
+}
+
+.vc-vr-chat-future {
+    opacity: 0.4;
+}
+
+.vc-vr-chat-focused {
+    background: color-mix(in srgb, var(--brand-500) 14%, transparent);
+    box-shadow: inset 2px 0 var(--brand-500);
+}
+
+.vc-vr-chat-avatar {
+    width: 36px;
+    height: 36px;
+    border-radius: 50%;
+    object-fit: cover;
+}
+
+.vc-vr-chat-avatar-fallback {
+    display: grid;
+    place-items: center;
+    background: var(--background-mod-strong);
+    color: var(--text-strong);
+    font-weight: 600;
+}
+
+.vc-vr-chat-body {
+    display: grid;
+    gap: 4px;
+    min-width: 0;
+}
+
+.vc-vr-chat-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 8px;
+}
+
+.vc-vr-chat-name {
+    color: var(--text-strong);
+    font-size: 15px;
+}
+
+.vc-vr-chat-time {
+    padding: 0;
+    border: none;
+    background: none;
+    color: var(--text-muted);
+    font-size: 12px;
+    cursor: pointer;
+}
+
+.vc-vr-chat-time:hover {
+    color: var(--text-default);
+    text-decoration: underline;
+}
+
+.vc-vr-chat-tag {
+    padding: 1px 6px;
+    border-radius: 4px;
+    background: var(--background-mod-normal);
+    color: var(--text-muted);
+    font-size: 11px;
+    font-weight: 600;
+}
+
+.vc-vr-chat-tag-deleted {
+    background: color-mix(in srgb, var(--text-feedback-critical, #f23f43) 18%, transparent);
+    color: var(--text-feedback-critical, #f23f43);
+}
+
+.vc-vr-chat-content {
+    color: var(--text-default);
+    font-size: 15px;
+    line-height: 1.375;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+
+.vc-vr-chat-deleted .vc-vr-chat-content {
+    color: var(--text-muted);
+    text-decoration: line-through;
+}
+
+.vc-vr-chat-unknown {
+    color: var(--text-muted);
+    font-style: italic;
+}
+
+.vc-vr-chat-reply {
+    overflow: hidden;
+    color: var(--text-muted);
+    font-size: 13px;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+}
+
+.vc-vr-chat-attachments,
+.vc-vr-chat-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+}
+
+.vc-vr-chat-image img {
+    display: block;
+    max-width: 280px;
+    max-height: 200px;
+    border-radius: 8px;
+}
+
+.vc-vr-chat-file {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    column-gap: 8px;
+    align-items: center;
+    max-width: 320px;
+    padding: 8px 10px;
+    border: 1px solid var(--border-subtle);
+    border-radius: 8px;
+    background: var(--background-mod-subtle);
+    color: var(--text-default);
+    text-decoration: none;
+}
+
+.vc-vr-chat-file svg {
+    grid-row: span 2;
+}
+
+.vc-vr-chat-file-name {
+    overflow: hidden;
+    font-size: 14px;
+    font-weight: 600;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+}
+
+.vc-vr-chat-file-size {
+    color: var(--text-muted);
+    font-size: 12px;
+}
+
+.vc-vr-chat-chip,
+.vc-vr-chat-reaction {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 2px 8px;
+    border-radius: 8px;
+    background: var(--background-mod-normal);
+    color: var(--text-default);
+    font-size: 13px;
+}
+
+.vc-vr-chat-reaction img {
+    width: 16px;
+    height: 16px;
+}
+
+.vc-vr-chat-typing {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-height: 26px;
+    padding: 0 16px 6px;
+    color: var(--text-default);
+    font-size: 13px;
+}
+
+.vc-vr-typing-dots {
+    display: inline-flex;
+    gap: 3px;
+}
+
+.vc-vr-typing-dots i {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--text-default);
+    animation: vc-vr-typing 1.2s infinite ease-in-out;
+}
+
+.vc-vr-typing-dots i:nth-child(2) {
+    animation-delay: 0.15s;
+}
+
+.vc-vr-typing-dots i:nth-child(3) {
+    animation-delay: 0.3s;
+}
+
+@keyframes vc-vr-typing {
+    0%, 60%, 100% { opacity: 0.3; transform: translateY(0); }
+    30% { opacity: 1; transform: translateY(-2px); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .vc-vr-typing-dots i,
+    .vc-vr-chat-marker,
+    .vc-vr-chat-message {
+        animation: none;
+        transition: none;
+    }
+}
+
+.vc-vr-chat-image {
+    position: relative;
+    display: inline-block;
+}
+
+.vc-vr-chat-image-badge {
+    position: absolute;
+    bottom: 6px;
+    left: 6px;
+    padding: 1px 6px;
+    border-radius: 4px;
+    background: rgb(0 0 0 / 65%);
+    color: #fff;
+    font-size: 11px;
+    font-weight: 700;
+}
+
+.vc-vr-chat-sticker img {
+    display: block;
+    width: 120px;
+    height: 120px;
+    object-fit: contain;
+}
