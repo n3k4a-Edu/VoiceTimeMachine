@@ -1,0 +1,57 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>VoiceTimeMachine</title>
+<meta name="description" content="Go back to any moment of a Discord voice call. Instant replay, timeline and video export, as a Vencord plugin.">
+<meta property="og:title" content="VoiceTimeMachine">
+<meta property="og:description" content="Go back to any moment of a Discord voice call. A Vencord plugin by N3K4A.">
+<meta property="og:image" content="https://n3k4a-edu.github.io/VoiceTimeMachine/cover-en.jpg">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="logo.svg">
+<style>
+:root { color-scheme: dark; --bg: #0f1016; --text: #fff6ee; --dim: #b3ada6; --accent: #ff5a36; }
+* { box-sizing: border-box; }
+body { margin: 0; min-height: 100vh; display: grid; align-content: center; justify-items: center; gap: 24px; padding: 28px 16px; background: radial-gradient(900px 600px at 50% 20%, #ff5a3638, transparent 70%), var(--bg); color: var(--text); font-family: "Segoe UI", Tahoma, system-ui, sans-serif; }
+header { display: flex; align-items: center; gap: 14px; }
+header img { width: 52px; height: 52px; }
+h1 { margin: 0; font-size: clamp(24px, 4vw, 36px); }
+video { width: min(1120px, 100%); aspect-ratio: 16 / 9; background: #000; border-radius: 16px; box-shadow: 0 30px 90px #000a, 0 0 0 1px #ffffff1f; }
+nav { display: flex; flex-wrap: wrap; justify-content: center; gap: 12px; }
+a, button { min-height: 46px; display: inline-flex; align-items: center; padding: 0 22px; border-radius: 12px; border: 1px solid #ffffff2e; background: #1a1b22; color: var(--text); font: 600 16px/1 inherit; font-family: inherit; text-decoration: none; cursor: pointer; }
+a:hover, button:hover { border-color: var(--accent); }
+a:focus-visible, button:focus-visible { outline: 3px solid var(--accent); outline-offset: 3px; }
+button[aria-pressed=true], a.main { background: #d63c1a; border-color: #d63c1a; color: #fff; }
+p { margin: 0; color: var(--dim); text-align: center; }
+</style>
+</head>
+<body>
+<header><img src="logo.svg" alt=""><h1>VoiceTimeMachine</h1></header>
+<nav><button id="en">English</button><button id="ar" lang="ar">العربية</button></nav>
+<video id="video" controls playsinline preload="metadata"></video>
+<p id="line"></p>
+<nav><a class="main" id="repo" href="https://github.com/n3k4a-Edu/VoiceTimeMachine">Get it on GitHub</a><a href="https://discord.com/users/358977666482831371">N3K4A</a></nav>
+<script>
+const texts = {
+    en: ["Go back to any moment of a Discord voice call.", "Get it on GitHub", "ltr"],
+    ar: ["ارجع لأي لحظة في مكالمات ديسكورد الصوتية.", "حمّلها من GitHub", "rtl"]
+};
+const video = document.getElementById("video");
+function show(lang, play) {
+    const [line, repo, dir] = texts[lang];
+    document.documentElement.lang = lang;
+    document.getElementById("line").textContent = line;
+    document.getElementById("line").dir = dir;
+    document.getElementById("repo").textContent = repo;
+    for (const id of ["en", "ar"]) document.getElementById(id).setAttribute("aria-pressed", id === lang);
+    video.poster = `cover-${lang}.jpg`;
+    video.src = `VoiceTimeMachine-${lang}.mp4`;
+    // Browsers may refuse sound without a click on this page; the cover and the play button stay then
+    if (play) video.play().catch(() => { });
+}
+for (const id of ["en", "ar"]) document.getElementById(id).onclick = () => { history.replaceState(null, "", `#${id}`); show(id, true); };
+show(location.hash === "#ar" ? "ar" : "en", true);
+</script>
+</body>
+</html>
