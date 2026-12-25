@@ -10,7 +10,7 @@ import { DATA_DIR } from "@main/utils/constants";
 import { mkdir, readdir, readFile, rename, rm, unlink, writeFile } from "fs/promises";
 import { join } from "path";
 
-import { BufferState, bufferedMs, Chunk, chunkEnd, createBufferState, lastRecordedEnd, OpenRange, roomsLabel } from "./buffer";
+import { bufferedMs, BufferState, Chunk, chunkEnd, createBufferState, lastRecordedEnd, OpenRange, roomsLabel } from "./buffer";
 import type { Participant, RecoveryInfo, ReplayConfig, ReplayEvent, Room } from "./types";
 
 const SPOOL_DIR = join(DATA_DIR, "voiceTimeMachine", "spool");

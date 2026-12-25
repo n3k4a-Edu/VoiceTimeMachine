@@ -329,8 +329,9 @@ export async function saveState(state: BufferState, { config, folder, participan
         events: metaEvents,
         blanked,
         rooms,
-        // Capture restarts within a second (settings changes, quick reconnects) are not worth a marker
-        gaps: gaps.filter(g => g.durationMs >= 1000),
+        // Capture restarts within a second (settings changes, quick reconnects) are not worth a marker,
+        // and gaps at the very start or end only touch audio that silence trimming removed
+        gaps: gaps.filter(g => g.durationMs >= 1000 && g.t > 0 && g.t < durationMs),
         recovered
     };
 

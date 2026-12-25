@@ -683,3 +683,50 @@
     bottom: 4px;
     border-radius: 4px;
 }
+
+.vc-vr-badge {
+    margin-right: 6px;
+    padding: 1px 5px;
+    border-radius: 4px;
+    background: var(--background-mod-strong);
+    font-size: 10px;
+    font-weight: 600;
+    color: var(--text-default);
+    text-transform: uppercase;
+    vertical-align: 1px;
+}
+
+.vc-vr-axis-marker {
+    position: absolute;
+    top: 3px;
+    z-index: 1;
+    padding: 1px 6px;
+    border-radius: 4px;
+    font-size: 11px;
+    font-weight: 600;
+    white-space: nowrap;
+    transform: translateX(-50%);
+}
+
+.vc-vr-axis-marker-room {
+    background: var(--vr-accent);
+    color: #fff;
+}
+
+.vc-vr-axis-marker-gap {
+    background: var(--background-mod-strong);
+    color: var(--text-strong);
+}
+
+.vc-vr-marker-line {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    border-left: 2px dashed var(--text-muted);
+    opacity: 0.7;
+    pointer-events: none;
+}
+
+.vc-vr-marker-line-room {
+    border-left-color: var(--text-brand, var(--brand-500));
+}
