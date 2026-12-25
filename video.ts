@@ -11,17 +11,24 @@ import { formatTime, isInside, Lane, mergeSegments, screenKey, Segment, SOUNDBOA
 import type { ReplayMeta, Room } from "./types";
 import { MuxFrame, muxWebM } from "./webm";
 
+// Everything is laid out on a 1280x720 page and scaled to the chosen resolution
 const WIDTH = 1280;
 const HEIGHT = 720;
 const SAMPLE_RATE = 48000;
-// The picture only changes when someone talks, joins, leaves or the clock ticks, so only those moments become frames.
-// Snapping them to 100 ms caps the video at 10 fps
-const FRAME_STEP_MS = 100;
 const KEYFRAME_EVERY_MS = 15_000;
-const VIDEO_BITRATE = 250_000;
 const MIN_AUDIO_BITRATE = 12_000;
-// Mono speech gains nothing audible above this, and lighter files upload faster
-const MAX_AUDIO_BITRATE = 64_000;
+// When audio is automatic it stops here: mono speech gains little above it, and lighter files upload faster
+const AUTO_AUDIO_MAX = 64_000;
+
+export interface VideoQuality {
+    height: 480 | 720 | 1080;
+    // The picture only changes when someone talks, joins, leaves or the clock ticks, so only those moments become frames.
+    // They are snapped to 1000 / fps ms, so a higher fps makes talking rings follow the voice more closely
+    fps: number;
+    videoBitrate: number;
+    // null picks the best quality that still fits the upload limit
+    audioBitrate: number | null;
+}
 // WebM container overhead and rounding, kept out of the upload budget
 const OVERHEAD = 0.03;
 const GAIN_BLOCK = 480;
@@ -63,6 +70,7 @@ export interface ExportOptions {
     otherSounds: number;
     soundDurations: Record<string, number>;
     budgetBytes: number;
+    quality: VideoQuality;
     onProgress(stage: string, fraction: number): void;
     signal: AbortSignal;
 }
@@ -177,12 +185,12 @@ function fitGrid(count: number, box: Box, gap: number, aspect: number) {
     return best;
 }
 
-// Collects every moment the picture changes, snapped to FRAME_STEP_MS and limited to the exported range
-function frameTimes(lanes: Lane[], rooms: Room[], startMs: number, endMs: number, soundDurations: Record<string, number>) {
+// Collects every moment the picture changes, snapped to stepMs and limited to the exported range
+function frameTimes(lanes: Lane[], rooms: Room[], startMs: number, endMs: number, soundDurations: Record<string, number>, stepMs: number) {
     const times = new Set<number>([startMs]);
     const add = (t: number) => {
         if (t < startMs || t >= endMs) return;
-        times.add(startMs + Math.round((t - startMs) / FRAME_STEP_MS) * FRAME_STEP_MS);
+        times.add(startMs + Math.round((t - startMs) / stepMs) * stepMs);
     };
 
     for (let t = Math.ceil(startMs / 1000) * 1000; t < endMs; t += 1000) add(t);
@@ -245,7 +253,7 @@ async function mapLimit<T, R>(items: T[], limit: number, fn: (item: T) => Promis
 }
 
 export async function exportVideo(options: ExportOptions): Promise<ExportResult> {
-    const { meta, lanes, startMs, endMs, budgetBytes, onProgress, signal } = options;
+    const { meta, lanes, startMs, endMs, budgetBytes, quality, onProgress, signal } = options;
     const durationMs = endMs - startMs;
     const rooms: Room[] = meta.rooms?.length ? meta.rooms : [{ t: 0, channelId: "", guildName: meta.guildName, channelName: meta.channelName }];
     const gaps = meta.gaps ?? [];
@@ -273,15 +281,18 @@ export async function exportVideo(options: ExportOptions): Promise<ExportResult>
     const clockFormat = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit", second: "2-digit" });
 
     const canvas = document.createElement("canvas");
-    canvas.width = WIDTH;
-    canvas.height = HEIGHT;
+    const scale = quality.height / HEIGHT;
+    // VP8 needs even dimensions
+    canvas.width = Math.round(WIDTH * scale / 2) * 2;
+    canvas.height = quality.height;
     const ctx = canvas.getContext("2d", { alpha: false })!;
+    ctx.setTransform(canvas.width / WIDTH, 0, 0, scale, 0, 0);
     const everListeners = lanes.filter(l => l.audience.length).length;
 
     // Clipping a picture is slow and a crowd draws hundreds per frame, so each picture is drawn once per size
     const pictures = new Map<string, HTMLCanvasElement>();
     const drawFacePicture = (lane: Lane, x: number, y: number, size: number) => {
-        const px = Math.max(8, Math.round(size));
+        const px = Math.max(8, Math.round(size * scale));
         const key = `${lane.participant.id}:${px}`;
         let picture = pictures.get(key);
         if (!picture) {
@@ -676,8 +687,8 @@ export async function exportVideo(options: ExportOptions): Promise<ExportResult>
     };
 
     // Video
-    const videoConfig: VideoEncoderConfig = { codec: "vp8", width: WIDTH, height: HEIGHT, bitrate: VIDEO_BITRATE, framerate: 1000 / FRAME_STEP_MS, latencyMode: "quality" };
-    if (!(await VideoEncoder.isConfigSupported(videoConfig)).supported) throw new Error("This Discord version cannot encode video");
+    const videoConfig: VideoEncoderConfig = { codec: "vp8", width: canvas.width, height: canvas.height, bitrate: quality.videoBitrate, framerate: quality.fps, latencyMode: "quality" };
+    if (!(await VideoEncoder.isConfigSupported(videoConfig)).supported) throw new Error(`This Discord version cannot encode ${quality.height}p video. Try a lower resolution`);
 
     const frames: MuxFrame[] = [];
     let encoderError: Error | null = null;
@@ -691,7 +702,7 @@ export async function exportVideo(options: ExportOptions): Promise<ExportResult>
     });
     videoEncoder.configure(videoConfig);
 
-    const times = frameTimes(lanes, rooms, startMs, endMs, options.soundDurations);
+    const times = frameTimes(lanes, rooms, startMs, endMs, options.soundDurations, Math.round(1000 / quality.fps));
     let nextKey = startMs;
     for (let i = 0; i < times.length; i++) {
         if (signal.aborted || encoderError) break;
@@ -716,13 +727,12 @@ export async function exportVideo(options: ExportOptions): Promise<ExportResult>
     if (signal.aborted) throw new DOMException("Export cancelled", "AbortError");
     if (encoderError) throw encoderError;
 
-    // Audio: whatever room is left in the upload budget decides the quality
+    // Automatic audio takes whatever room is left in the upload budget. A file that can't fit is still made,
+    // so it can be saved even when it is too big to send
     const videoBytes = frames.reduce((n, f) => n + f.data.length, 0);
     const seconds = durationMs / 1000;
-    const audioBitrate = Math.min(MAX_AUDIO_BITRATE, Math.floor(((budgetBytes * (1 - OVERHEAD)) - videoBytes) * 8 / seconds));
-    if (audioBitrate < MIN_AUDIO_BITRATE) {
-        throw new Error(`${formatTime(durationMs)} is too long to fit your ${Math.round(budgetBytes / 1024 / 1024 / 0.95)} MB upload limit. Export a shorter part`);
-    }
+    const audioBitrate = quality.audioBitrate
+        ?? Math.max(MIN_AUDIO_BITRATE, Math.min(AUTO_AUDIO_MAX, Math.floor(((budgetBytes * (1 - OVERHEAD)) - videoBytes) * 8 / seconds)));
 
     onProgress("Mixing audio", 0.72);
     const pcm = mixForExport(options);
@@ -760,7 +770,7 @@ export async function exportVideo(options: ExportOptions): Promise<ExportResult>
     onProgress("Packing video", 0.98);
     const head: Uint8Array = opusHead ?? defaultOpusHead();
     const preSkip = new DataView(head.buffer, head.byteOffset, head.byteLength).getUint16(10, true);
-    const blob = muxWebM({ width: WIDTH, height: HEIGHT, videoCodec: "V_VP8", opusHead: head, codecDelayNs: preSkip / SAMPLE_RATE * 1e9, durationMs, frames });
+    const blob = muxWebM({ width: canvas.width, height: canvas.height, videoCodec: "V_VP8", opusHead: head, codecDelayNs: preSkip / SAMPLE_RATE * 1e9, durationMs, frames });
 
     onProgress("Done", 1);
     return { blob, durationMs, audioBitrate };
