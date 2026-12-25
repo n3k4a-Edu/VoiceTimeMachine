@@ -1,0 +1,513 @@
+/*
+ * VoiceTimeMachine, a Vencord plugin
+ * Copyright (c) 2026 N3K4A
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
+
+import { DEAFEN_PATH, MIC_OFF_PATH, VOICE_CHANNEL_PATH } from "./icons";
+import { resolveIdentity } from "./identity";
+import { formatTime, isInside, Lane, mergeSegments, Segment } from "./timeline";
+import type { ReplayMeta, Room } from "./types";
+import { MuxFrame, muxWebM } from "./webm";
+
+const WIDTH = 1280;
+const HEIGHT = 720;
+const SAMPLE_RATE = 48000;
+// The picture only changes when someone talks, joins, leaves or the clock ticks, so only those moments become frames.
+// Snapping them to 100 ms caps the video at 10 fps
+const FRAME_STEP_MS = 100;
+const KEYFRAME_EVERY_MS = 10_000;
+const VIDEO_BITRATE = 500_000;
+const MIN_AUDIO_BITRATE = 12_000;
+const MAX_AUDIO_BITRATE = 96_000;
+// WebM container overhead and rounding, kept out of the upload budget
+const OVERHEAD = 0.03;
+const GAIN_BLOCK = 480;
+const FEED_ITEMS = 7;
+const FONT = "\"gg sans\", \"Noto Sans\", \"Helvetica Neue\", Arial, sans-serif";
+
+const COLORS = {
+    background: "#111214",
+    panel: "rgba(255, 255, 255, 0.045)",
+    text: "#f2f3f5",
+    muted: "#b5bac1",
+    subtle: "#80848e",
+    green: "#23a55a",
+    red: "#f23f43",
+    accent: "#5865f2"
+};
+
+export interface ExportOptions {
+    meta: ReplayMeta;
+    mix: Int16Array;
+    you: Int16Array | null;
+    lanes: Lane[];
+    startMs: number;
+    endMs: number;
+    // Same rules as playback: a person's volume applies while they talk, the lowest wins when people overlap
+    volumes: Record<string, number>;
+    otherSounds: number;
+    budgetBytes: number;
+    onProgress(stage: string, fraction: number): void;
+    signal: AbortSignal;
+}
+
+export interface ExportResult {
+    blob: Blob;
+    durationMs: number;
+    audioBitrate: number;
+}
+
+interface FeedItem {
+    t: number;
+    text: string;
+    color: string;
+}
+
+async function loadImage(src: string | null | undefined) {
+    if (!src) return null;
+    try {
+        return await createImageBitmap(await (await fetch(src)).blob());
+    } catch {
+        return null;
+    }
+}
+
+function roundRect(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, r: number) {
+    ctx.beginPath();
+    ctx.roundRect(x, y, w, h, r);
+}
+
+function fitText(ctx: CanvasRenderingContext2D, value: string, maxWidth: number) {
+    if (ctx.measureText(value).width <= maxWidth) return value;
+    let cut = value;
+    while (cut.length > 1 && ctx.measureText(cut + "…").width > maxWidth) cut = cut.slice(0, -1);
+    return cut + "…";
+}
+
+function drawIcon(ctx: CanvasRenderingContext2D, path: Path2D, x: number, y: number, size: number, color: string) {
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.scale(size / 24, size / 24);
+    ctx.fillStyle = color;
+    ctx.fill(path);
+    ctx.restore();
+}
+
+function drawPicture(ctx: CanvasRenderingContext2D, image: ImageBitmap | null, fallback: string, x: number, y: number, size: number, radius: number) {
+    ctx.save();
+    roundRect(ctx, x, y, size, size, radius);
+    ctx.clip();
+    if (image) {
+        ctx.drawImage(image, x, y, size, size);
+    } else {
+        ctx.fillStyle = "#4e5058";
+        ctx.fillRect(x, y, size, size);
+        ctx.fillStyle = COLORS.text;
+        ctx.font = `600 ${Math.round(size * 0.42)}px ${FONT}`;
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText(fallback.charAt(0).toUpperCase(), x + size / 2, y + size / 2 + 1);
+    }
+    ctx.restore();
+}
+
+function gridColumns(count: number) {
+    if (count <= 1) return 1;
+    if (count <= 4) return 2;
+    if (count <= 9) return 3;
+    return 4;
+}
+
+// Collects every moment the picture changes, snapped to FRAME_STEP_MS and limited to the exported range
+function frameTimes(lanes: Lane[], rooms: Room[], startMs: number, endMs: number) {
+    const times = new Set<number>([startMs]);
+    const add = (t: number) => {
+        if (t < startMs || t >= endMs) return;
+        times.add(startMs + Math.round((t - startMs) / FRAME_STEP_MS) * FRAME_STEP_MS);
+    };
+
+    for (let t = Math.ceil(startMs / 1000) * 1000; t < endMs; t += 1000) add(t);
+    for (let t = startMs; t < endMs; t += KEYFRAME_EVERY_MS) add(t);
+    for (const room of rooms) add(room.t);
+    for (const lane of lanes) {
+        for (const segment of [...lane.speaking, ...lane.present, ...lane.muted, ...lane.deafened]) {
+            add(segment.start);
+            add(segment.end);
+        }
+    }
+
+    return [...times].filter(t => t < endMs).sort((a, b) => a - b);
+}
+
+function buildFeed(lanes: Lane[], rooms: Room[], names: Map<string, string>) {
+    const feed: FeedItem[] = [];
+    for (const lane of lanes) {
+        const name = names.get(lane.participant.id) ?? lane.participant.name;
+        for (const t of lane.joins) feed.push({ t, text: `${name} joined`, color: COLORS.green });
+        for (const t of lane.leaves) feed.push({ t, text: `${name} left`, color: COLORS.red });
+        for (const s of lane.muted) if (s.start > 0) feed.push({ t: s.start, text: `${name} muted`, color: COLORS.muted });
+        for (const s of lane.deafened) if (s.start > 0) feed.push({ t: s.start, text: `${name} deafened`, color: COLORS.muted });
+    }
+    for (const room of rooms.slice(1)) feed.push({ t: room.t, text: `Moved to ${room.channelName}`, color: COLORS.accent });
+    return feed.sort((a, b) => a.t - b.t);
+}
+
+export async function exportVideo(options: ExportOptions): Promise<ExportResult> {
+    const { meta, mix, you, lanes, startMs, endMs, volumes, otherSounds, budgetBytes, onProgress, signal } = options;
+    const durationMs = endMs - startMs;
+    const rooms: Room[] = meta.rooms?.length ? meta.rooms : [{ t: 0, channelId: "", guildName: meta.guildName, channelName: meta.channelName }];
+    const gaps = meta.gaps ?? [];
+    const guildId = rooms.find(r => r.guildId)?.guildId ?? null;
+
+    onProgress("Loading pictures", 0);
+    await document.fonts.load(`600 20px ${FONT}`).catch(() => { });
+
+    const identities = new Map(lanes.map(l => [l.participant.id, resolveIdentity(l.participant, guildId, 128)]));
+    const names = new Map([...identities].map(([id, identity]) => [id, identity.name]));
+    const avatars = new Map(await Promise.all(lanes.map(async l => {
+        const live = await loadImage(identities.get(l.participant.id)?.avatar);
+        return [l.participant.id, live ?? await loadImage(l.participant.avatar)] as const;
+    })));
+    const guildIcons = new Map(await Promise.all(rooms.map(async r => [r.channelId + r.t, await loadImage(r.guildIcon)] as const)));
+
+    const icons = { micOff: new Path2D(MIC_OFF_PATH), deafen: new Path2D(DEAFEN_PATH), voice: new Path2D(VOICE_CHANNEL_PATH) };
+    const activity = mergeSegments(lanes.flatMap(l => l.speaking), 0);
+    const feed = buildFeed(lanes, rooms, names);
+    // Time out of voice is cut from the audio, so the wall clock jumps forward at each gap
+    const wallClock = (t: number) => meta.startedAt + t + gaps.filter(g => g.t <= t).reduce((sum, g) => sum + g.durationMs, 0);
+    const clockFormat = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit", second: "2-digit" });
+
+    const canvas = document.createElement("canvas");
+    canvas.width = WIDTH;
+    canvas.height = HEIGHT;
+    const ctx = canvas.getContext("2d", { alpha: false })!;
+
+    const draw = (t: number) => {
+        const room = [...rooms].reverse().find(r => r.t <= t) ?? rooms[0];
+        const present = lanes.filter(l => isInside(l.present, t) || (!l.present.length && isInside(l.speaking, t)));
+
+        const background = ctx.createLinearGradient(0, 0, WIDTH, HEIGHT);
+        background.addColorStop(0, "#16171a");
+        background.addColorStop(1, COLORS.background);
+        ctx.fillStyle = background;
+        ctx.fillRect(0, 0, WIDTH, HEIGHT);
+        ctx.textBaseline = "alphabetic";
+
+        // Header: server picture, room, server and a replay badge
+        drawPicture(ctx, guildIcons.get(room.channelId + room.t) ?? null, room.guildName || "#", 40, 30, 64, 18);
+        drawIcon(ctx, icons.voice, 122, 40, 26, COLORS.muted);
+        ctx.textAlign = "left";
+        ctx.fillStyle = COLORS.text;
+        ctx.font = `700 32px ${FONT}`;
+        ctx.fillText(fitText(ctx, room.channelName, 660), 156, 64);
+        ctx.fillStyle = COLORS.muted;
+        ctx.font = `500 19px ${FONT}`;
+        ctx.fillText(fitText(ctx, room.guildName || "Direct call", 700), 124, 94);
+
+        ctx.font = `700 15px ${FONT}`;
+        const badge = "REPLAY";
+        const badgeWidth = ctx.measureText(badge).width + 40;
+        roundRect(ctx, WIDTH - 40 - badgeWidth, 34, badgeWidth, 30, 15);
+        ctx.fillStyle = "rgba(242, 63, 67, 0.16)";
+        ctx.fill();
+        ctx.fillStyle = COLORS.red;
+        ctx.beginPath();
+        ctx.arc(WIDTH - 40 - badgeWidth + 16, 49, 5, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.textAlign = "right";
+        ctx.fillText(badge, WIDTH - 52, 55);
+        ctx.fillStyle = COLORS.muted;
+        ctx.font = `500 16px ${FONT}`;
+        ctx.fillText(`${present.length} in voice`, WIDTH - 40, 92);
+
+        // Participant tiles
+        const area = { x: 40, y: 130, w: 880, h: 450 };
+        const shown = present.slice(0, present.length > 16 ? 15 : 16);
+        if (!shown.length) {
+            ctx.textAlign = "center";
+            ctx.fillStyle = COLORS.subtle;
+            ctx.font = `500 20px ${FONT}`;
+            ctx.fillText("Nobody is in voice", area.x + area.w / 2, area.y + area.h / 2);
+        }
+        const columns = gridColumns(shown.length + (present.length > shown.length ? 1 : 0));
+        const rows = Math.ceil((shown.length + (present.length > shown.length ? 1 : 0)) / columns) || 1;
+        const gap = 14;
+        const tileW = (area.w - gap * (columns - 1)) / columns;
+        const tileH = Math.min(tileW * 0.62, (area.h - gap * (rows - 1)) / rows);
+        const top = area.y + (area.h - (tileH * rows + gap * (rows - 1))) / 2;
+
+        shown.forEach((lane, i) => {
+            const x = area.x + (i % columns) * (tileW + gap);
+            const y = top + Math.floor(i / columns) * (tileH + gap);
+            const id = lane.participant.id;
+            const talking = isInside(lane.speaking, t);
+            const name = (names.get(id) ?? lane.participant.name) + (lane.isSelf ? " (you)" : "");
+
+            ctx.save();
+            roundRect(ctx, x, y, tileW, tileH, 16);
+            ctx.fillStyle = COLORS.panel;
+            if (talking) {
+                ctx.shadowColor = "rgba(35, 165, 90, 0.55)";
+                ctx.shadowBlur = 24;
+            }
+            ctx.fill();
+            ctx.restore();
+            if (talking) {
+                roundRect(ctx, x + 1.5, y + 1.5, tileW - 3, tileH - 3, 15);
+                ctx.strokeStyle = COLORS.green;
+                ctx.lineWidth = 3;
+                ctx.stroke();
+            }
+
+            const size = Math.min(tileH * 0.5, 120);
+            const cx = x + tileW / 2;
+            const cy = y + tileH * 0.42;
+            drawPicture(ctx, avatars.get(id) ?? null, name, cx - size / 2, cy - size / 2, size, size / 2);
+            if (talking) {
+                ctx.beginPath();
+                ctx.arc(cx, cy, size / 2 + 5, 0, Math.PI * 2);
+                ctx.strokeStyle = COLORS.green;
+                ctx.lineWidth = 4;
+                ctx.stroke();
+            }
+
+            ctx.textAlign = "center";
+            ctx.fillStyle = COLORS.text;
+            ctx.font = `600 ${Math.round(Math.max(14, Math.min(22, size * 0.2)))}px ${FONT}`;
+            ctx.fillText(fitText(ctx, name, tileW - 28), cx, cy + size / 2 + Math.max(24, size * 0.3));
+
+            const deafened = isInside(lane.deafened, t);
+            const muted = isInside(lane.muted, t);
+            if (deafened || muted) {
+                const badgeSize = 30;
+                const bx = x + tileW - badgeSize - 10;
+                const by = y + 10;
+                ctx.beginPath();
+                ctx.arc(bx + badgeSize / 2, by + badgeSize / 2, badgeSize / 2, 0, Math.PI * 2);
+                ctx.fillStyle = "rgba(0, 0, 0, 0.55)";
+                ctx.fill();
+                drawIcon(ctx, deafened ? icons.deafen : icons.micOff, bx + 6, by + 6, badgeSize - 12, COLORS.red);
+            }
+        });
+        if (present.length > shown.length) {
+            const i = shown.length;
+            const x = area.x + (i % columns) * (tileW + gap);
+            const y = top + Math.floor(i / columns) * (tileH + gap);
+            roundRect(ctx, x, y, tileW, tileH, 16);
+            ctx.fillStyle = COLORS.panel;
+            ctx.fill();
+            ctx.textAlign = "center";
+            ctx.fillStyle = COLORS.muted;
+            ctx.font = `700 28px ${FONT}`;
+            ctx.fillText(`+${present.length - shown.length}`, x + tileW / 2, y + tileH / 2 + 10);
+        }
+
+        // Activity feed: what happened most recently, with the real time it happened
+        const feedX = 950;
+        ctx.textAlign = "left";
+        ctx.fillStyle = COLORS.subtle;
+        ctx.font = `700 13px ${FONT}`;
+        ctx.fillText("ACTIVITY", feedX, 148);
+        const recent = feed.filter(f => f.t <= t).slice(-FEED_ITEMS).reverse();
+        recent.forEach((item, i) => {
+            const y = 176 + i * 58;
+            roundRect(ctx, feedX, y, 290, 48, 10);
+            ctx.fillStyle = COLORS.panel;
+            ctx.fill();
+            ctx.fillStyle = item.color;
+            ctx.fillRect(feedX, y + 10, 3, 28);
+            ctx.fillStyle = COLORS.text;
+            ctx.font = `600 15px ${FONT}`;
+            ctx.fillText(fitText(ctx, item.text, 260), feedX + 14, y + 21);
+            ctx.fillStyle = COLORS.subtle;
+            ctx.font = `500 12px ${FONT}`;
+            ctx.fillText(new Date(wallClock(item.t)).toLocaleTimeString(), feedX + 14, y + 39);
+        });
+        if (!recent.length) {
+            ctx.fillStyle = COLORS.subtle;
+            ctx.font = `500 14px ${FONT}`;
+            ctx.fillText("Nothing yet", feedX, 180);
+        }
+
+        // Progress bar with speech activity, elapsed time and the real clock time
+        roundRect(ctx, 40, 610, WIDTH - 80, 76, 16);
+        ctx.fillStyle = "rgba(0, 0, 0, 0.28)";
+        ctx.fill();
+
+        const elapsed = t - startMs;
+        ctx.textAlign = "left";
+        ctx.fillStyle = COLORS.text;
+        ctx.font = `600 20px ${FONT}`;
+        ctx.fillText(`${formatTime(elapsed)} / ${formatTime(durationMs)}`, 64, 656);
+
+        const bar = { x: 230, y: 644, w: 680, h: 10 };
+        roundRect(ctx, bar.x, bar.y, bar.w, bar.h, 5);
+        ctx.fillStyle = "rgba(255, 255, 255, 0.12)";
+        ctx.fill();
+        ctx.save();
+        roundRect(ctx, bar.x, bar.y, bar.w, bar.h, 5);
+        ctx.clip();
+        const toX = (ms: number) => bar.x + Math.min(1, Math.max(0, (ms - startMs) / durationMs)) * bar.w;
+        ctx.fillStyle = "rgba(35, 165, 90, 0.45)";
+        for (const s of activity) if (s.end > startMs && s.start < endMs) ctx.fillRect(toX(s.start), bar.y, Math.max(1, toX(s.end) - toX(s.start)), bar.h);
+        ctx.fillStyle = "rgba(255, 255, 255, 0.35)";
+        ctx.fillRect(bar.x, bar.y, toX(t) - bar.x, bar.h);
+        ctx.restore();
+        for (const r of rooms.slice(1)) {
+            if (r.t <= startMs || r.t >= endMs) continue;
+            ctx.fillStyle = COLORS.accent;
+            ctx.fillRect(toX(r.t) - 1, bar.y - 5, 2, bar.h + 10);
+        }
+        ctx.beginPath();
+        ctx.arc(toX(t), bar.y + bar.h / 2, 8, 0, Math.PI * 2);
+        ctx.fillStyle = "#fff";
+        ctx.fill();
+
+        ctx.textAlign = "right";
+        ctx.fillStyle = COLORS.text;
+        ctx.font = `600 18px ${FONT}`;
+        ctx.fillText(clockFormat.format(wallClock(t)), WIDTH - 64, 656);
+        ctx.fillStyle = COLORS.subtle;
+        ctx.font = `500 12px ${FONT}`;
+        ctx.fillText("Voice Time Machine", WIDTH - 64, 676);
+    };
+
+    // Video
+    const videoConfig: VideoEncoderConfig = { codec: "vp8", width: WIDTH, height: HEIGHT, bitrate: VIDEO_BITRATE, framerate: 1000 / FRAME_STEP_MS, latencyMode: "quality" };
+    if (!(await VideoEncoder.isConfigSupported(videoConfig)).supported) throw new Error("This Discord version cannot encode video");
+
+    const frames: MuxFrame[] = [];
+    let encoderError: Error | null = null;
+    const videoEncoder = new VideoEncoder({
+        output: chunk => {
+            const data = new Uint8Array(chunk.byteLength);
+            chunk.copyTo(data);
+            frames.push({ track: "video", timestampMs: chunk.timestamp / 1000, key: chunk.type === "key", data });
+        },
+        error: e => { encoderError = e as Error; }
+    });
+    videoEncoder.configure(videoConfig);
+
+    const times = frameTimes(lanes, rooms, startMs, endMs);
+    let nextKey = startMs;
+    for (let i = 0; i < times.length; i++) {
+        if (signal.aborted || encoderError) break;
+        const t = times[i];
+        const next = times[i + 1] ?? endMs;
+        draw(t);
+
+        const frame = new VideoFrame(canvas, { timestamp: (t - startMs) * 1000, duration: (next - t) * 1000 });
+        const keyFrame = t >= nextKey;
+        if (keyFrame) nextKey = t + KEYFRAME_EVERY_MS;
+        videoEncoder.encode(frame, { keyFrame });
+        frame.close();
+
+        if (i % 25 === 0) {
+            onProgress("Drawing video", (i / times.length) * 0.7);
+            while (videoEncoder.encodeQueueSize > 8) await new Promise(r => setTimeout(r, 5));
+            await new Promise(r => setTimeout(r, 0));
+        }
+    }
+    await videoEncoder.flush().catch(() => { });
+    videoEncoder.close();
+    if (signal.aborted) throw new DOMException("Export cancelled", "AbortError");
+    if (encoderError) throw encoderError;
+
+    // Audio: whatever room is left in the upload budget decides the quality
+    const videoBytes = frames.reduce((n, f) => n + f.data.length, 0);
+    const seconds = durationMs / 1000;
+    const audioBitrate = Math.min(MAX_AUDIO_BITRATE, Math.floor(((budgetBytes * (1 - OVERHEAD)) - videoBytes) * 8 / seconds));
+    if (audioBitrate < MIN_AUDIO_BITRATE) {
+        throw new Error(`${formatTime(durationMs)} is too long to fit your ${Math.round(budgetBytes / 1024 / 1024 / 0.95)} MB upload limit. Export a shorter part`);
+    }
+
+    onProgress("Mixing audio", 0.72);
+    const pcm = mixForExport(options);
+
+    const audioConfig: AudioEncoderConfig = { codec: "opus", sampleRate: SAMPLE_RATE, numberOfChannels: 1, bitrate: audioBitrate };
+    if (!(await AudioEncoder.isConfigSupported(audioConfig)).supported) throw new Error("This Discord version cannot encode Opus audio");
+
+    let opusHead: Uint8Array | null = null;
+    const audioEncoder = new AudioEncoder({
+        output: (chunk, metadata) => {
+            const description = metadata?.decoderConfig?.description;
+            if (description && !opusHead) opusHead = new Uint8Array(description instanceof ArrayBuffer ? description : description.buffer.slice(description.byteOffset, description.byteOffset + description.byteLength));
+            const data = new Uint8Array(chunk.byteLength);
+            chunk.copyTo(data);
+            frames.push({ track: "audio", timestampMs: chunk.timestamp / 1000, key: true, data });
+        },
+        error: e => { encoderError = e as Error; }
+    });
+    audioEncoder.configure(audioConfig);
+
+    for (let offset = 0; offset < pcm.length; offset += SAMPLE_RATE) {
+        if (signal.aborted || encoderError) break;
+        const slice = pcm.slice(offset, Math.min(pcm.length, offset + SAMPLE_RATE));
+        audioEncoder.encode(new AudioData({ format: "f32", sampleRate: SAMPLE_RATE, numberOfFrames: slice.length, numberOfChannels: 1, timestamp: offset / SAMPLE_RATE * 1_000_000, data: slice }));
+        if ((offset / SAMPLE_RATE) % 20 === 0) {
+            onProgress("Encoding audio", 0.75 + (offset / pcm.length) * 0.22);
+            await new Promise(r => setTimeout(r, 0));
+        }
+    }
+    await audioEncoder.flush().catch(() => { });
+    audioEncoder.close();
+    if (signal.aborted) throw new DOMException("Export cancelled", "AbortError");
+    if (encoderError) throw encoderError;
+
+    onProgress("Packing video", 0.98);
+    const head: Uint8Array = opusHead ?? defaultOpusHead();
+    const preSkip = new DataView(head.buffer, head.byteOffset, head.byteLength).getUint16(10, true);
+    const blob = muxWebM({ width: WIDTH, height: HEIGHT, videoCodec: "V_VP8", opusHead: head, codecDelayNs: preSkip / SAMPLE_RATE * 1e9, durationMs, frames });
+
+    onProgress("Done", 1);
+    return { blob, durationMs, audioBitrate };
+}
+
+// libopus pre-skip, used when the encoder does not report its own header
+function defaultOpusHead() {
+    const head = new Uint8Array(19);
+    head.set(new TextEncoder().encode("OpusHead"));
+    const view = new DataView(head.buffer);
+    head[8] = 1;
+    head[9] = 1;
+    view.setUint16(10, 312, true);
+    view.setUint32(12, SAMPLE_RATE, true);
+    return head;
+}
+
+// Applies the viewer's volumes to the exported range. Segments are swept in order, so this stays linear in the audio length
+function mixForExport({ meta, mix, you, lanes, startMs, endMs, volumes, otherSounds }: ExportOptions) {
+    const from = Math.round(startMs * SAMPLE_RATE / 1000);
+    const to = Math.min(mix.length, Math.round(endMs * SAMPLE_RATE / 1000));
+    const out = new Float32Array(Math.max(0, to - from));
+
+    const speech = lanes.filter(l => !l.isSelf).map(l => ({
+        volume: (volumes[l.participant.id] ?? 100) / 100,
+        segments: l.speaking.map(s => ({ start: s.start - 250, end: s.end + 300 })) as Segment[],
+        index: 0
+    }));
+    const self = lanes.find(l => l.isSelf);
+    const youVolume = self ? (volumes[self.participant.id] ?? 100) / 100 : 1;
+    const otherVolume = otherSounds / 100;
+
+    for (let block = from; block < to; block += GAIN_BLOCK) {
+        const ms = block * 1000 / SAMPLE_RATE;
+        let othersGain = Infinity;
+        for (const s of speech) {
+            while (s.index < s.segments.length && s.segments[s.index].end <= ms) s.index++;
+            const current = s.segments[s.index];
+            if (current && current.start <= ms) othersGain = Math.min(othersGain, s.volume);
+        }
+        if (othersGain === Infinity) othersGain = otherVolume;
+
+        const end = Math.min(to, block + GAIN_BLOCK);
+        for (let i = block; i < end; i++) {
+            const mine = you ? you[i] : 0;
+            const others = mix[i] - Math.round(mine * meta.micGain);
+            const value = (others * othersGain + mine * youVolume) / 32768;
+            out[i - from] = value > 1 ? 1 : value < -1 ? -1 : value;
+        }
+    }
+    return out;
+}
