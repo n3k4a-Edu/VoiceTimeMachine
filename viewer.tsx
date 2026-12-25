@@ -13,7 +13,7 @@ import type { KeyboardEvent, PointerEvent } from "react";
 
 import { DeafenIcon, FolderIcon, JoinIcon, LeaveIcon, MicOffIcon, PauseIcon, PlayIcon, TrashIcon } from "./icons";
 import { Native } from "./ipc";
-import { buildLanes, formatDate, formatTime, intersect, isInside, Lane, mergeSegments, pickTickStep, Segment } from "./timeline";
+import { buildLanes, formatDate, formatTime, intersect, isInside, Lane, mergeSegments, padSegments, pickTickStep, Segment, subtract } from "./timeline";
 import type { ReplayMeta, ReplaySummary } from "./types";
 
 const cl = classNameFactory("vc-vr-");
@@ -21,6 +21,26 @@ const SAMPLE_RATE = 48000;
 const SEEK_STEP_S = 5;
 // Solo playback starts slightly before each turn so the first syllable is not cut off
 const SOLO_PRE_ROLL_MS = 150;
+// Discord's speaking indicator trails the actual audio, so other people's turns are widened before cutting them out of a solo
+const OTHERS_PAD_BEFORE_MS = 250;
+const OTHERS_PAD_AFTER_MS = 300;
+// Fragments shorter than this are just noise between other people's words
+const MIN_SOLO_SEGMENT_MS = 250;
+const FADE_S = 0.012;
+
+function othersSpeaking(lane: Lane, lanes: Lane[]) {
+    return mergeSegments(lanes.filter(l => l !== lane).flatMap(l => l.speaking), 0);
+}
+
+// The mix holds everyone at once, so the only way to hear one person alone is to play just the moments nobody else talks
+function computeSoloSegments(lane: Lane, lanes: Lane[], hasYou: boolean, includeOverlaps: boolean) {
+    const withPreRoll = padSegments(lane.speaking, SOLO_PRE_ROLL_MS, 0);
+    // Your own mic is a separate track, so other people never leak into a solo of yourself
+    if (includeOverlaps || (lane.isSelf && hasYou)) return withPreRoll;
+
+    const others = padSegments(othersSpeaking(lane, lanes), OTHERS_PAD_BEFORE_MS, OTHERS_PAD_AFTER_MS);
+    return subtract(withPreRoll, others).filter(s => s.end - s.start >= MIN_SOLO_SEGMENT_MS);
+}
 
 interface LoadedReplay {
     meta: ReplayMeta;
@@ -276,15 +296,15 @@ function Player({ data, onDeleted }: { data: LoadedReplay; onDeleted(): void; })
     const [playing, setPlaying] = useState(false);
     const [tracks, setTracks] = useState({ others: true, you: true });
     const [solo, setSolo] = useState<string | null>(null);
+    const [includeOverlaps, setIncludeOverlaps] = useState(false);
     const [confirmDelete, setConfirmDelete] = useState(false);
 
     const ms = tenths * 100;
     const soloLane = lanes.find(l => l.participant.id === solo) ?? null;
-    const soloSegments = useMemo(() => soloLane ? mergeSegments(soloLane.speaking, 600) : [], [soloLane]);
+    const soloSegments = useMemo(() => soloLane ? computeSoloSegments(soloLane, lanes, meta.hasYou, includeOverlaps) : [], [soloLane, lanes, meta.hasYou, includeOverlaps]);
     const soloOverlaps = useMemo(() => {
         if (!soloLane) return [];
-        const othersTalking = mergeSegments(lanes.filter(l => l !== soloLane).flatMap(l => l.speaking), 0);
-        return intersect(soloLane.speaking, othersTalking);
+        return intersect(soloLane.speaking, othersSpeaking(soloLane, lanes));
     }, [soloLane, lanes]);
 
     const soloRef = useRef(soloSegments);
@@ -306,10 +326,10 @@ function Player({ data, onDeleted }: { data: LoadedReplay; onDeleted(): void; })
             if (engine.playing) {
                 const segments = soloRef.current;
                 const tMs = t * 1000;
-                // Solo mode skips straight to the next time the chosen person talks
-                if (segments.length && !segments.some(s => tMs >= s.start - SOLO_PRE_ROLL_MS - 50 && tMs < s.end)) {
+                // Solo mode skips straight to the next moment the chosen person talks alone. Segments already include the pre-roll
+                if (segments.length && !segments.some(s => tMs >= s.start - 30 && tMs < s.end)) {
                     const next = segments.find(s => s.start > tMs);
-                    if (next) engine.seek(Math.max(0, (next.start - SOLO_PRE_ROLL_MS) / 1000));
+                    if (next) engine.seek(next.start / 1000);
                     else engine.seek(engine.duration);
                     t = engine.now();
                 }
@@ -338,10 +358,11 @@ function Player({ data, onDeleted }: { data: LoadedReplay; onDeleted(): void; })
         const next = solo === id ? null : id;
         setSolo(next);
         const lane = lanes.find(l => l.participant.id === next);
-        if (lane?.speaking.length) {
+        const segments = lane ? computeSoloSegments(lane, lanes, meta.hasYou, includeOverlaps) : [];
+        if (segments.length) {
             const current = engine.now() * 1000;
-            const turn = lane.speaking.find(s => s.end > current) ?? lane.speaking[0];
-            engine.seek(Math.max(0, (turn.start - SOLO_PRE_ROLL_MS) / 1000));
+            const turn = segments.find(s => s.end > current) ?? segments[0];
+            engine.seek(turn.start / 1000);
             if (!engine.playing) {
                 engine.play();
                 setPlaying(true);
