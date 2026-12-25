@@ -1941,3 +1941,25 @@
     padding-right: 4px;
     text-overflow: ellipsis;
 }
+
+/* Day headings in the replay list */
+.vc-vr-list-day {
+    position: sticky;
+    top: 0;
+    z-index: 1;
+    display: flex;
+    flex-shrink: 0;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 10px 8px 6px;
+    background: var(--vr-panel);
+    color: var(--text-strong);
+    font-size: 12px;
+    font-weight: 700;
+    text-transform: uppercase;
+}
+
+.vc-vr-list-day-total {
+    color: var(--text-muted);
+    font-weight: 600;
+}
