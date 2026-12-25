@@ -19,7 +19,7 @@ import { ChatIcon, DeafenIcon, FolderIcon, JoinIcon, LeaveIcon, MicOffIcon, Paus
 import { LiveIdentity, useLiveIdentity } from "./identity";
 import { Native } from "./ipc";
 import { DEFAULT_SOUND_MS, downloadSound, emojiUrl, playSound, soundDuration } from "./soundboard";
-import { buildChat, buildLanes, ChatMessage, formatDate, formatTime, intersect, isInside, isListenerOnly, Lane, mergeSegments, padSegments, pickTickStep, screenKey, Segment, SOUNDBOARD_KEY, SoundboardPlay, soundboardSegments, subtract } from "./timeline";
+import { buildChat, buildLanes, ChatMessage, formatDate, formatTime, intersect, isInside, isListenerOnly, Lane, MEDIA_KEY, mediaSegments, mergeSegments, padSegments, pickTickStep, plainText, screenKey, Segment, SOUNDBOARD_KEY, SoundboardPlay, soundboardSegments, subtract } from "./timeline";
 import type { ReplayMeta, ReplaySummary, Room } from "./types";
 
 const cl = classNameFactory("vc-vr-");
@@ -456,6 +456,17 @@ function LaneRow({ lane, guildId, ms, durationMs, solo, canSolo, overlaps, blank
                 {lane.leaves.map(t => (
                     <div key={`l${t}`} className={cl("marker", "marker-leave")} style={{ left: percent(t, durationMs) }} title={`Left at ${formatTime(t)}`}><LeaveIcon size={10} /></div>
                 ))}
+                {lane.media.map((m, i) => (
+                    <div
+                        key={`md${i}`}
+                        className={cl("band-media")}
+                        style={spanStyle(m, durationMs)}
+                        title={`You played ${m.name}${m.channelName ? ` from #${m.channelName}` : ""} · ${formatTime(m.start)} – ${formatTime(m.end)}. Its sound is in the recording`}
+                    >
+                        {m.preview && <img src={m.preview} alt="" />}
+                        <span>▶ {m.name}</span>
+                    </div>
+                ))}
                 {lane.typing.map((s, i) => (
                     <div key={`ty${i}`} className={cl("band-typing")} style={spanStyle(s, durationMs)} title={`Typing in the chat ${formatTime(s.start)} – ${formatTime(s.end)}`} />
                 ))}
@@ -464,7 +475,7 @@ function LaneRow({ lane, guildId, ms, durationMs, solo, canSolo, overlaps, blank
                         key={m.id}
                         className={cl("chat-marker", m.deletedAt != null && "chat-marker-deleted")}
                         style={{ left: percent(m.t, durationMs) }}
-                        title={`${formatTime(m.t)} · ${m.content || m.attachments.map(a => a.name).join(", ") || m.stickers.map(st => `Sticker: ${st.label}`).join(", ") || "Message"}${m.edits.length ? " (edited)" : ""}${m.deletedAt != null ? " (deleted)" : ""}`}
+                        title={`${formatTime(m.t)} · ${plainText(m.content) || m.attachments.map(a => a.name).join(", ") || m.stickers.map(st => `Sticker: ${st.label}`).join(", ") || "Message"}${m.edits.length ? " (edited)" : ""}${m.deletedAt != null ? " (deleted)" : ""}`}
                         aria-label={`Show message sent at ${formatTime(m.t)}`}
                         onPointerDown={e => e.stopPropagation()}
                         onClick={() => onShowMessage(m)}
@@ -601,24 +612,27 @@ function Player({ data, onDeleted, onShowPerson }: { data: LoadedReplay; onDelet
         return () => { cancelled = true; };
     }, [lanes]);
     const soundboard = useMemo(() => soundboardSegments(lanes, soundDurations, DEFAULT_SOUND_MS), [lanes, soundDurations]);
+    const media = useMemo(() => mediaSegments(lanes), [lanes]);
+    // Sounds that are nobody's voice: a solo skips them like it skips other people
+    const extraSounds = useMemo(() => mergeSegments([...soundboard, ...media], 0), [soundboard, media]);
 
     const soloLane = lanes.find(l => l.participant.id === solo) ?? null;
     const soloSegments = useMemo(
-        () => soloLane ? computeSoloSegments(soloLane, lanes, meta.hasYou, includeOverlaps, blanked, soundboard) : [],
-        [soloLane, lanes, meta.hasYou, includeOverlaps, blanked, soundboard]
+        () => soloLane ? computeSoloSegments(soloLane, lanes, meta.hasYou, includeOverlaps, blanked, extraSounds) : [],
+        [soloLane, lanes, meta.hasYou, includeOverlaps, blanked, extraSounds]
     );
     const soloOverlaps = useMemo(() => {
         if (!soloLane) return [];
-        return intersect(soloLane.speaking, othersSpeaking(soloLane, lanes, soundboard));
-    }, [soloLane, lanes, soundboard]);
+        return intersect(soloLane.speaking, othersSpeaking(soloLane, lanes, extraSounds));
+    }, [soloLane, lanes, extraSounds]);
     // Your own voice is not in the mix (Discord never plays it back), so only other people decide the mix volume
     const audibleLanes = useMemo(
         () => lanes.filter(l => !l.isSelf).flatMap(l => [
             { id: l.participant.id, speech: padSegments(l.speaking, SPEECH_PAD_BEFORE_MS, SPEECH_PAD_AFTER_MS) },
             // Their screen share audio is a separate source with its own volume
             ...(l.screenAudio.length ? [{ id: screenKey(l.participant.id), speech: padSegments(l.screenAudio, SPEECH_PAD_BEFORE_MS, SPEECH_PAD_AFTER_MS) }] : [])
-        ]).concat(soundboard.length ? [{ id: SOUNDBOARD_KEY, speech: soundboard }] : []),
-        [lanes, soundboard]
+        ]).concat(soundboard.length ? [{ id: SOUNDBOARD_KEY, speech: soundboard }] : [], media.length ? [{ id: MEDIA_KEY, speech: media }] : []),
+        [lanes, soundboard, media]
     );
     const selfId = lanes.find(l => l.isSelf)?.participant.id;
 
@@ -800,6 +814,17 @@ function Player({ data, onDeleted, onShowPerson }: { data: LoadedReplay; onDelet
                         />
                     </div>
                 )}
+                {media.length > 0 && (
+                    <div className={cl("tracks")}>
+                        <span className={cl("tracks-label")}>Videos</span>
+                        <VolumeControl
+                            label="videos you played"
+                            value={volumes[MEDIA_KEY] ?? 100}
+                            title="Sound of videos and audio files you played from the chat"
+                            onChange={value => setVolumes(v => ({ ...v, [MEDIA_KEY]: value }))}
+                        />
+                    </div>
+                )}
             </div>
 
             <div className={cl("now")}>
@@ -882,6 +907,7 @@ function Player({ data, onDeleted, onShowPerson }: { data: LoadedReplay; onDelet
                         {lanes.some(l => l.audience.length) && <span><i className={cl("swatch", "swatch-audience")} /> In the stage audience</span>}
                         {soundboard.length > 0 && <span>🔊 Soundboard (click to hear it alone)</span>}
                         {chat.length > 0 && <span><ChatIcon size={10} /> Chat message <i className={cl("swatch", "swatch-typing")} /> Typing</span>}
+                        {media.length > 0 && <span><i className={cl("swatch", "swatch-media")} /> Video you played (its sound)</span>}
                         <span className={cl("legend-keys")}>Volumes apply while that person talks · overlapping speech uses the lowest volume</span>
                     </div>
                 </div>
