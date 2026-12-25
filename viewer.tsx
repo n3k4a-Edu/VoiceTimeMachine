@@ -10,16 +10,17 @@ import { classNameFactory } from "@utils/css";
 import { copyWithToast, openUserProfile } from "@utils/discord";
 import { ModalCloseButton, ModalContent, ModalHeader, ModalRoot, ModalSize, openModal } from "@utils/modal";
 import { findByPropsLazy } from "@webpack";
-import { ChannelStore, ContextMenuApi, GuildMemberStore, Menu, PermissionsBits, PermissionStore, SelectedChannelStore, showToast, useCallback, useEffect, useMemo, useRef, UserStore, UserUtils, useState, useStateFromStores } from "@webpack/common";
+import { ChannelStore, ContextMenuApi, Menu, PermissionsBits, PermissionStore, SelectedChannelStore, showToast, useCallback, useEffect, useMemo, useRef, UserStore, useState, useStateFromStores } from "@webpack/common";
 import type { KeyboardEvent, MouseEvent, PointerEvent } from "react";
 
+import { ChatView } from "./chatView";
 import { openExportModal } from "./export";
-import { DeafenIcon, FolderIcon, JoinIcon, LeaveIcon, MicOffIcon, PauseIcon, PlayIcon, TrashIcon, VideoIcon, VoiceChannelIcon, VolumeIcon, VolumeOffIcon } from "./icons";
-import { LiveIdentity, resolveIdentity } from "./identity";
+import { ChatIcon, DeafenIcon, FolderIcon, JoinIcon, LeaveIcon, MicOffIcon, PauseIcon, PlayIcon, TrashIcon, VideoIcon, VoiceChannelIcon, VolumeIcon, VolumeOffIcon } from "./icons";
+import { LiveIdentity, useLiveIdentity } from "./identity";
 import { Native } from "./ipc";
 import { DEFAULT_SOUND_MS, downloadSound, emojiUrl, playSound, soundDuration } from "./soundboard";
-import { buildLanes, formatDate, formatTime, intersect, isInside, isListenerOnly, Lane, mergeSegments, padSegments, pickTickStep, screenKey, Segment, SOUNDBOARD_KEY, SoundboardPlay, soundboardSegments, subtract } from "./timeline";
-import type { Participant, ReplayMeta, ReplaySummary, Room } from "./types";
+import { buildChat, buildLanes, ChatMessage, formatDate, formatTime, intersect, isInside, isListenerOnly, Lane, mergeSegments, padSegments, pickTickStep, screenKey, Segment, SOUNDBOARD_KEY, SoundboardPlay, soundboardSegments, subtract } from "./timeline";
+import type { ReplayMeta, ReplaySummary, Room } from "./types";
 
 const cl = classNameFactory("vc-vr-");
 const SAMPLE_RATE = 48000;
@@ -258,19 +259,6 @@ function Avatar({ src, name, talking }: { src: string | null; name: string; talk
         : <div className={cl("avatar", "avatar-fallback", talking && "avatar-talking")} aria-hidden="true">{name.charAt(0).toUpperCase()}</div>;
 }
 
-// Subscribes to the stores so the lane updates when Discord loads the account, then resolves it like the video export does
-function useLiveIdentity(participant: Participant, guildId: string | null): LiveIdentity {
-    useStateFromStores([UserStore], () => UserStore.getUser(participant.id));
-    useStateFromStores([GuildMemberStore], () => guildId ? GuildMemberStore.getMember(guildId, participant.id) : null);
-
-    useEffect(() => {
-        // Not cached when you share no server with them anymore, so ask the API. The store update re-renders this
-        if (!UserStore.getUser(participant.id) && /^\d{15,}$/.test(participant.id)) UserUtils.getUser(participant.id).catch(() => { });
-    }, [participant.id]);
-
-    return resolveIdentity(participant, guildId);
-}
-
 function openProfile(userId: string) {
     openUserProfile(userId).catch(() => showToast({ text: "Discord could not open this profile", variant: "critical" }));
 }
@@ -358,9 +346,14 @@ interface LaneRowProps {
     onSolo(id: string): void;
     onSeekMs(ms: number): void;
     onShowPerson(userId: string): void;
+    // Messages they sent in the voice channel's chat during the replay
+    messages: ChatMessage[];
+    onShowMessage(message: ChatMessage): void;
 }
 
-function LaneRow({ lane, guildId, ms, durationMs, solo, canSolo, overlaps, blanked, markers, volume, screenVolume, onScreenVolume, volumeDisabled, onVolume, onSolo, onSeekMs, onShowPerson }: LaneRowProps) {
+const NO_MESSAGES: ChatMessage[] = [];
+
+function LaneRow({ lane, guildId, ms, durationMs, solo, canSolo, overlaps, blanked, markers, volume, screenVolume, onScreenVolume, volumeDisabled, onVolume, onSolo, onSeekMs, onShowPerson, messages, onShowMessage }: LaneRowProps) {
     const { participant } = lane;
     const identity = useLiveIdentity(participant, guildId);
     const talking = isInside(lane.speaking, ms);
@@ -463,6 +456,22 @@ function LaneRow({ lane, guildId, ms, durationMs, solo, canSolo, overlaps, blank
                 {lane.leaves.map(t => (
                     <div key={`l${t}`} className={cl("marker", "marker-leave")} style={{ left: percent(t, durationMs) }} title={`Left at ${formatTime(t)}`}><LeaveIcon size={10} /></div>
                 ))}
+                {lane.typing.map((s, i) => (
+                    <div key={`ty${i}`} className={cl("band-typing")} style={spanStyle(s, durationMs)} title={`Typing in the chat ${formatTime(s.start)} – ${formatTime(s.end)}`} />
+                ))}
+                {messages.map(m => (
+                    <button
+                        key={m.id}
+                        className={cl("chat-marker", m.deletedAt != null && "chat-marker-deleted")}
+                        style={{ left: percent(m.t, durationMs) }}
+                        title={`${formatTime(m.t)} · ${m.content || m.attachments.map(a => a.name).join(", ") || m.stickers.map(st => `Sticker: ${st.label}`).join(", ") || "Message"}${m.edits.length ? " (edited)" : ""}${m.deletedAt != null ? " (deleted)" : ""}`}
+                        aria-label={`Show message sent at ${formatTime(m.t)}`}
+                        onPointerDown={e => e.stopPropagation()}
+                        onClick={() => onShowMessage(m)}
+                    >
+                        <ChatIcon size={12} />
+                    </button>
+                ))}
                 {lane.soundboard.map((play, i) => (
                     <button
                         key={`sb${i}`}
@@ -532,6 +541,15 @@ function Player({ data, onDeleted, onShowPerson }: { data: LoadedReplay; onDelet
     const { meta } = data;
     const { durationMs } = meta;
     const lanes = useMemo(() => buildLanes(meta), [meta]);
+    const chat = useMemo(() => buildChat(meta), [meta]);
+    const participants = useMemo(() => new Map(meta.participants.map(p => [p.id, p])), [meta]);
+    const chatByUser = useMemo(() => {
+        const byUser = new Map<string, ChatMessage[]>();
+        for (const m of chat) if (m.sentInReplay) byUser.set(m.userId, [...byUser.get(m.userId) ?? [], m]);
+        return byUser;
+    }, [chat]);
+    const [tab, setTab] = useState<"timeline" | "chat">("timeline");
+    const [focusMessage, setFocusMessage] = useState<string | null>(null);
     const engine = useMemo(() => createEngine(data), [data]);
     const rootRef = useRef<HTMLDivElement>(null);
 
@@ -696,6 +714,12 @@ function Player({ data, onDeleted, onShowPerson }: { data: LoadedReplay; onDelet
     const ticks: number[] = [];
     for (let t = 0; t <= durationMs; t += tickStep) ticks.push(t);
 
+    const showMessage = (message: ChatMessage) => {
+        engine.seek(message.t / 1000);
+        setFocusMessage(message.id);
+        setTab("chat");
+    };
+
     const renderLane = (lane: Lane) => (
         <LaneRow
             key={lane.participant.id}
@@ -716,6 +740,8 @@ function Player({ data, onDeleted, onShowPerson }: { data: LoadedReplay; onDelet
             onVolume={value => setVolumes(v => ({ ...v, [lane.participant.id]: value }))}
             onSolo={toggleSolo}
             onSeekMs={t => engine.seek(t / 1000)}
+            messages={chatByUser.get(lane.participant.id) ?? NO_MESSAGES}
+            onShowMessage={showMessage}
         />
     );
 
@@ -798,7 +824,20 @@ function Player({ data, onDeleted, onShowPerson }: { data: LoadedReplay; onDelet
                 )}
             </div>
 
-            {lanes.length ? (
+            {chat.length > 0 && (
+                <div className={cl("tabs")} role="tablist" aria-label="Replay view">
+                    <button role="tab" aria-selected={tab === "timeline"} className={cl("tab", tab === "timeline" && "tab-on")} onClick={() => setTab("timeline")}>
+                        Timeline
+                    </button>
+                    <button role="tab" aria-selected={tab === "chat"} className={cl("tab", tab === "chat" && "tab-on")} onClick={() => { setFocusMessage(null); setTab("chat"); }}>
+                        <ChatIcon size={14} /> Chat · {chat.filter(m => m.sentInReplay).length}
+                    </button>
+                </div>
+            )}
+
+            {tab === "chat" && chat.length > 0 ? (
+                <ChatView messages={chat} lanes={lanes} participants={participants} guildId={nicknameGuildId} ms={ms} focusId={focusMessage} onSeekMs={t => engine.seek(t / 1000)} />
+            ) : lanes.length ? (
                 <div className={cl("timeline")}>
                     <div className={cl("axis")}>
                         <div className={cl("axis-spacer")} />
@@ -842,6 +881,7 @@ function Player({ data, onDeleted, onShowPerson }: { data: LoadedReplay; onDelet
                         </>}
                         {lanes.some(l => l.audience.length) && <span><i className={cl("swatch", "swatch-audience")} /> In the stage audience</span>}
                         {soundboard.length > 0 && <span>🔊 Soundboard (click to hear it alone)</span>}
+                        {chat.length > 0 && <span><ChatIcon size={10} /> Chat message <i className={cl("swatch", "swatch-typing")} /> Typing</span>}
                         <span className={cl("legend-keys")}>Volumes apply while that person talks · overlapping speech uses the lowest volume</span>
                     </div>
                 </div>
