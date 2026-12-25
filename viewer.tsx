@@ -19,27 +19,32 @@ import type { ReplayMeta, ReplaySummary } from "./types";
 const cl = classNameFactory("vc-vr-");
 const SAMPLE_RATE = 48000;
 const SEEK_STEP_S = 5;
-// Solo playback starts slightly before each turn so the first syllable is not cut off
+// Solo playback starts slightly before each turn and runs slightly past it so syllables are not cut off
 const SOLO_PRE_ROLL_MS = 150;
-// Discord's speaking indicator trails the actual audio, so other people's turns are widened before cutting them out of a solo
-const OTHERS_PAD_BEFORE_MS = 250;
-const OTHERS_PAD_AFTER_MS = 300;
-// Fragments shorter than this are just noise between other people's words
-const MIN_SOLO_SEGMENT_MS = 250;
+const SOLO_POST_ROLL_MS = 150;
+// Discord turns the speaking indicator off at every pause between words. Pauses up to this long play through as one phrase
+const PHRASE_GAP_MS = 1200;
+// Discord's speaking indicator trails the actual audio, so speech is widened by this much before deciding who is audible
+const SPEECH_PAD_BEFORE_MS = 250;
+const SPEECH_PAD_AFTER_MS = 300;
+// Shorter solo fragments sound like stutter rather than speech
+const MIN_SOLO_SEGMENT_MS = 600;
 const FADE_S = 0.012;
+const GAIN_SMOOTHING_S = 0.03;
 
 function othersSpeaking(lane: Lane, lanes: Lane[]) {
     return mergeSegments(lanes.filter(l => l !== lane).flatMap(l => l.speaking), 0);
 }
 
 // The mix holds everyone at once, so the only way to hear one person alone is to play just the moments nobody else talks
-function computeSoloSegments(lane: Lane, lanes: Lane[], hasYou: boolean, includeOverlaps: boolean) {
-    const withPreRoll = padSegments(lane.speaking, SOLO_PRE_ROLL_MS, 0);
+function computeSoloSegments(lane: Lane, lanes: Lane[], hasYou: boolean, includeOverlaps: boolean, blanked: Segment[]) {
+    const phrases = padSegments(mergeSegments(lane.speaking, PHRASE_GAP_MS), SOLO_PRE_ROLL_MS, SOLO_POST_ROLL_MS);
     // Your own mic is a separate track, so other people never leak into a solo of yourself
-    if (includeOverlaps || (lane.isSelf && hasYou)) return withPreRoll;
+    if (lane.isSelf && hasYou) return phrases;
+    if (includeOverlaps) return subtract(phrases, blanked);
 
-    const others = padSegments(othersSpeaking(lane, lanes), OTHERS_PAD_BEFORE_MS, OTHERS_PAD_AFTER_MS);
-    return subtract(withPreRoll, others).filter(s => s.end - s.start >= MIN_SOLO_SEGMENT_MS);
+    const others = padSegments(othersSpeaking(lane, lanes), SPEECH_PAD_BEFORE_MS, SPEECH_PAD_AFTER_MS);
+    return subtract(subtract(phrases, others), blanked).filter(s => s.end - s.start >= MIN_SOLO_SEGMENT_MS);
 }
 
 interface LoadedReplay {
@@ -88,6 +93,8 @@ function createEngine({ meta, mix, you }: LoadedReplay): Engine {
     youGain.connect(context.destination);
 
     let sources: { source: AudioBufferSourceNode; fade: GainNode; }[] = [];
+    let lastOthers = 1;
+    let lastYou = 1;
     let startedAt = 0;
     let offset = 0;
     let playing = false;
@@ -128,6 +135,8 @@ function createEngine({ meta, mix, you }: LoadedReplay): Engine {
         }
         startedAt = context.currentTime;
         offset = from;
+        // Tell the recorder, otherwise this playback ends up inside the next replay
+        if (!playing) Native.setViewerPlayback(true);
         playing = true;
     };
 
@@ -139,6 +148,7 @@ function createEngine({ meta, mix, you }: LoadedReplay): Engine {
         pause() {
             offset = now();
             stopSources();
+            if (playing) Native.setViewerPlayback(false);
             playing = false;
         },
         seek(seconds) {
@@ -147,10 +157,15 @@ function createEngine({ meta, mix, you }: LoadedReplay): Engine {
             else offset = target;
         },
         setGains(othersValue, youValue) {
-            othersGain.gain.value = othersValue;
-            youGain.gain.value = youValue;
+            // Called every frame, so only schedule a ramp when the target actually changes
+            const t = context.currentTime;
+            if (othersValue !== lastOthers) othersGain.gain.setTargetAtTime(othersValue, t, GAIN_SMOOTHING_S);
+            if (youValue !== lastYou) youGain.gain.setTargetAtTime(youValue, t, GAIN_SMOOTHING_S);
+            lastOthers = othersValue;
+            lastYou = youValue;
         },
         dispose() {
+            if (playing) Native.setViewerPlayback(false);
             stopSources();
             context.close().catch(() => { });
         }
