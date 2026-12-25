@@ -373,6 +373,7 @@ export async function listReplays(_: IpcMainInvokeEvent): Promise<ReplaySummary[
                 createdAt: meta.createdAt,
                 durationMs: meta.durationMs,
                 participantCount: meta.participants.length,
+                people: meta.participants.map(({ id, name, username }) => ({ id, name, username })),
                 recovered: !!meta.recovered,
                 auto: !!meta.auto
             };

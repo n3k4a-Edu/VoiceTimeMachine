@@ -86,6 +86,8 @@ export interface ReplaySummary {
     createdAt: number;
     durationMs: number;
     participantCount: number;
+    // Everyone in the replay, without avatars to keep the list small
+    people: { id: string; name: string; username: string; }[];
     recovered: boolean;
     auto: boolean;
 }
