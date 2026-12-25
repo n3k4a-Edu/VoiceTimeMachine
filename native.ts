@@ -52,6 +52,9 @@ let events: ReplayEvent[] = [];
 // Latest event per user and type that was trimmed from the buffer, so the state at the start of a replay is still known
 const baseline = new Map<string, ReplayEvent>();
 const participants = new Map<string, Participant>();
+// The viewer plays inside Discord, so its audio lands in the loopback capture. These ranges get silenced when saving
+let viewerPlayingSince: number | null = null;
+let viewerPlayback: { start: number; end: number; }[] = [];
 let lastSave: SaveResult | null = null;
 let saveCounter = 0;
 let hotkey = "";
@@ -102,6 +105,8 @@ function trimBuffers() {
     const cutoff = Date.now() - config.maxSeconds * 1000 - 1000;
     trimChunks(loopbackChunks, cutoff);
     trimChunks(micChunks, cutoff);
+
+    viewerPlayback = viewerPlayback.filter(r => r.end >= cutoff);
 
     let drop = 0;
     while (drop < events.length && events[drop].t < cutoff) {
@@ -185,6 +190,27 @@ export function pushMic(_: IpcMainInvokeEvent, startMs: number, pcm: Uint8Array)
 export function pushEvents(_: IpcMainInvokeEvent, newEvents: ReplayEvent[]) {
     if (!capturing) return;
     events.push(...newEvents);
+}
+
+export function setViewerPlayback(_: IpcMainInvokeEvent, playing: boolean) {
+    const now = Date.now();
+    if (playing && viewerPlayingSince == null) {
+        viewerPlayingSince = now;
+    } else if (!playing && viewerPlayingSince != null) {
+        viewerPlayback.push({ start: viewerPlayingSince, end: now });
+        viewerPlayingSince = null;
+    }
+}
+
+// Output latency means the viewer's audio reaches the capture a little after play and keeps coming briefly after pause
+const VIEWER_PAD_BEFORE_MS = 100;
+const VIEWER_PAD_AFTER_MS = 400;
+
+function viewerRanges(startMs: number, endMs: number) {
+    const ranges = viewerPlayingSince != null ? [...viewerPlayback, { start: viewerPlayingSince, end: endMs }] : viewerPlayback;
+    return ranges
+        .map(r => ({ start: Math.max(startMs, r.start - VIEWER_PAD_BEFORE_MS), end: Math.min(endMs, r.end + VIEWER_PAD_AFTER_MS) }))
+        .filter(r => r.end > r.start);
 }
 
 export function pushParticipants(_: IpcMainInvokeEvent, newParticipants: Participant[]) {
@@ -317,6 +343,8 @@ async function saveReplay(seconds?: number): Promise<SaveResult> {
 
         const inRange = (chunk: Chunk) => chunkEnd(chunk) > startMs && chunk.startMs < endMs;
         const loopback = renderTrack(loopbackChunks.filter(inRange), startMs, frames);
+        const blankedRanges = viewerRanges(startMs, endMs);
+        for (const range of blankedRanges) loopback.fill(0, msToFrames(range.start - startMs), msToFrames(range.end - startMs));
         const micSource = micChunks.filter(inRange);
         const mic = micSource.length ? renderTrack(micSource, startMs, frames) : null;
         const micGain = config.micVolume / 100;
@@ -355,7 +383,10 @@ async function saveReplay(seconds?: number): Promise<SaveResult> {
             micGain,
             selfId: config.selfId,
             participants: [...userIds].map(userId => participants.get(userId) ?? { id: userId, name: "Unknown user", username: userId, avatar: null }),
-            events: metaEvents
+            events: metaEvents,
+            blanked: blankedRanges
+                .map(r => ({ start: Math.max(0, Math.round(r.start - audioStart)), end: Math.min(Math.round(audioEnd - audioStart), Math.round(r.end - audioStart)) }))
+                .filter(r => r.end > r.start)
         };
 
         await writeFile(paths.wav, encodeWav(mixed.subarray(from, to)), { flag: "wx" });

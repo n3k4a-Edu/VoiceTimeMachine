@@ -49,6 +49,8 @@ export interface ReplayMeta {
     participants: Participant[];
     // Times are milliseconds from the start of the audio. Events at t=0 describe the state when the replay starts
     events: ReplayEvent[];
+    // Ranges where Discord audio was silenced because the replay viewer itself was playing and would have been recorded
+    blanked?: { start: number; end: number; }[];
 }
 
 export interface ReplaySummary {
