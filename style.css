@@ -39,7 +39,8 @@
     display: grid;
     grid-template-columns: 256px minmax(0, 1fr);
     gap: 16px;
-    height: min(70vh, 660px);
+    /* Everything the modal may use (88vh) below its header, so tall windows show more people */
+    height: min(88vh - 68px, 860px);
 }
 
 /* Discord only styles its own scroll areas, so these would get the white scrollbar of the browser */
@@ -1130,7 +1131,7 @@
     display: flex;
     flex-direction: column;
     gap: 14px;
-    padding: 0 16px 16px;
+    padding: 8px 16px 16px;
 }
 
 .vc-vr-export-range {
