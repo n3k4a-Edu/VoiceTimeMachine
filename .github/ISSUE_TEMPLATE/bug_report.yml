@@ -1,0 +1,30 @@
+name: Something does not work
+description: Report a problem, in English or Arabic
+labels: [bug]
+body:
+  - type: textarea
+    attributes:
+      label: What happened?
+      description: What did you do, what did you expect, and what happened instead?
+    validations:
+      required: true
+  - type: input
+    attributes:
+      label: Plugin version
+      placeholder: 1.0.0
+    validations:
+      required: true
+  - type: dropdown
+    attributes:
+      label: How did you install it?
+      options: [N3kCord, My own Vencord build, Something else]
+    validations:
+      required: true
+  - type: input
+    attributes:
+      label: Windows version
+      placeholder: Windows 11 24H2
+  - type: textarea
+    attributes:
+      label: Errors
+      description: Open the console with Ctrl+Shift+I and paste the lines with "VoiceTimeMachine". Remove anything private.
