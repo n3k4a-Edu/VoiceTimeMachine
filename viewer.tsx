@@ -8,10 +8,11 @@ import { Button } from "@components/Button";
 import ErrorBoundary from "@components/ErrorBoundary";
 import { classNameFactory } from "@utils/css";
 import { ModalCloseButton, ModalContent, ModalHeader, ModalRoot, ModalSize, openModal } from "@utils/modal";
-import { useCallback, useEffect, useMemo, useRef, useState } from "@webpack/common";
+import { findByPropsLazy } from "@webpack";
+import { ChannelStore, PermissionsBits, PermissionStore, SelectedChannelStore, useCallback, useEffect, useMemo, useRef, useState, useStateFromStores } from "@webpack/common";
 import type { KeyboardEvent, PointerEvent } from "react";
 
-import { DeafenIcon, FolderIcon, JoinIcon, LeaveIcon, MicOffIcon, PauseIcon, PlayIcon, TrashIcon, VolumeIcon, VolumeOffIcon } from "./icons";
+import { DeafenIcon, FolderIcon, JoinIcon, LeaveIcon, MicOffIcon, PauseIcon, PlayIcon, TrashIcon, VoiceChannelIcon, VolumeIcon, VolumeOffIcon } from "./icons";
 import { Native } from "./ipc";
 import { buildLanes, formatDate, formatTime, intersect, isInside, Lane, mergeSegments, padSegments, pickTickStep, Segment, subtract } from "./timeline";
 import type { ReplayMeta, ReplaySummary, Room } from "./types";
@@ -178,6 +179,65 @@ function createEngine({ meta, mix, you }: LoadedReplay): Engine {
             context.close().catch(() => { });
         }
     };
+}
+
+const VoiceActions = findByPropsLazy("selectVoiceChannel", "selectChannel");
+
+// Like Discord, servers without a picture show the first letter of each word
+function GuildIcon({ icon, name, size }: { icon?: string | null; name: string; size: number; }) {
+    const style = { width: size, height: size, fontSize: Math.round(size * 0.4) };
+    if (icon) return <img className={cl("guild-icon")} src={icon} alt="" style={style} />;
+    const initials = name.split(/\s+/).filter(Boolean).map(w => w[0]).join("").slice(0, 3) || "#";
+    return <div className={cl("guild-icon", "guild-icon-fallback")} style={style} aria-hidden="true">{initials}</div>;
+}
+
+function JoinButton({ room }: { room: Room; }) {
+    const channel = useStateFromStores([ChannelStore], () => room.channelId ? ChannelStore.getChannel(room.channelId) : null);
+    const currentVoice = useStateFromStores([SelectedChannelStore], () => SelectedChannelStore.getVoiceChannelId());
+    const connected = currentVoice != null && currentVoice === room.channelId;
+    const canConnect = channel != null && (channel.isPrivate() || PermissionStore.can(PermissionsBits.CONNECT, channel));
+
+    const title = !room.channelId
+        ? "This replay was saved before rooms were tracked"
+        : !channel
+            ? "This room no longer exists or you cannot see it"
+            : !canConnect
+                ? "You do not have permission to join this room"
+                : connected
+                    ? "You are in this room"
+                    : `Join ${room.channelName}`;
+
+    return (
+        <Button
+            size="small"
+            variant={connected ? "secondary" : "positive"}
+            disabled={connected || !canConnect}
+            title={title}
+            onClick={() => VoiceActions.selectVoiceChannel(room.channelId)}
+        >
+            {connected ? "Connected" : "Join"}
+        </Button>
+    );
+}
+
+function RoomStrip({ rooms }: { rooms: Room[]; }) {
+    // A replay that went A → B → A lists A once
+    const unique = rooms.filter((room, i) => rooms.findIndex(r => r.channelId === room.channelId && r.channelName === room.channelName) === i);
+
+    return (
+        <div className={cl("rooms")}>
+            {unique.map(room => (
+                <div key={`${room.channelId}${room.t}`} className={cl("room")}>
+                    <GuildIcon icon={room.guildIcon} name={room.guildName || room.channelName} size={32} />
+                    <div className={cl("room-names")}>
+                        <span className={cl("room-guild")}>{room.guildName || "Direct call"}</span>
+                        <span className={cl("room-channel")}><VoiceChannelIcon size={14} /> {room.channelName}</span>
+                    </div>
+                    <JoinButton room={room} />
+                </div>
+            ))}
+        </div>
+    );
 }
 
 const percent = (ms: number, durationMs: number) => `${Math.min(100, Math.max(0, ms / durationMs * 100))}%`;
