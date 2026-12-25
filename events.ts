@@ -40,6 +40,7 @@ interface VoiceStateLike {
     selfDeaf?: boolean;
     selfVideo?: boolean;
     selfStream?: boolean;
+    suppress?: boolean;
 }
 
 let sinks: Sinks | null = null;
@@ -62,7 +63,7 @@ function flush() {
 
 const sameFlags = (a: VoiceFlags, b: VoiceFlags) =>
     a.inChannel === b.inChannel && a.mute === b.mute && a.deaf === b.deaf && a.selfMute === b.selfMute
-    && a.selfDeaf === b.selfDeaf && a.video === b.video && a.stream === b.stream;
+    && a.selfDeaf === b.selfDeaf && a.video === b.video && a.stream === b.stream && a.suppress === b.suppress;
 
 const flagsOf = (state: VoiceStateLike, inChannel: boolean): VoiceFlags => ({
     inChannel,
@@ -71,7 +72,8 @@ const flagsOf = (state: VoiceStateLike, inChannel: boolean): VoiceFlags => ({
     selfMute: !!state.selfMute,
     selfDeaf: !!state.selfDeaf,
     video: !!state.selfVideo,
-    stream: !!state.selfStream
+    stream: !!state.selfStream,
+    suppress: !!state.suppress
 });
 
 export function blobToDataUrl(blob: Blob) {

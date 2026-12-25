@@ -12,6 +12,8 @@ export interface VoiceFlags {
     selfDeaf: boolean;
     video: boolean;
     stream: boolean;
+    // A stage listener; missing in replays made before stage support
+    suppress?: boolean;
 }
 
 export type ReplayEvent =
