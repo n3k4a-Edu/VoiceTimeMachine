@@ -14,7 +14,7 @@ import type { KeyboardEvent, PointerEvent } from "react";
 import { DeafenIcon, FolderIcon, JoinIcon, LeaveIcon, MicOffIcon, PauseIcon, PlayIcon, TrashIcon, VolumeIcon, VolumeOffIcon } from "./icons";
 import { Native } from "./ipc";
 import { buildLanes, formatDate, formatTime, intersect, isInside, Lane, mergeSegments, padSegments, pickTickStep, Segment, subtract } from "./timeline";
-import type { ReplayMeta, ReplaySummary } from "./types";
+import type { ReplayMeta, ReplaySummary, Room } from "./types";
 
 const cl = classNameFactory("vc-vr-");
 const SAMPLE_RATE = 48000;
@@ -45,6 +45,14 @@ function computeSoloSegments(lane: Lane, lanes: Lane[], hasYou: boolean, include
 
     const others = padSegments(othersSpeaking(lane, lanes), SPEECH_PAD_BEFORE_MS, SPEECH_PAD_AFTER_MS);
     return subtract(subtract(phrases, others), blanked).filter(s => s.end - s.start >= MIN_SOLO_SEGMENT_MS);
+}
+
+// Room changes and time spent out of voice, drawn as vertical lines across the timeline
+interface Marker {
+    t: number;
+    kind: "room" | "gap";
+    label: string;
+    title: string;
 }
 
 interface LoadedReplay {
@@ -229,6 +237,7 @@ interface LaneRowProps {
     canSolo: boolean;
     overlaps: Segment[];
     blanked: Segment[];
+    markers: Marker[];
     volume: number;
     volumeDisabled: boolean;
     onVolume(value: number): void;
@@ -236,7 +245,7 @@ interface LaneRowProps {
     onSeekMs(ms: number): void;
 }
 
-function LaneRow({ lane, ms, durationMs, solo, canSolo, overlaps, blanked, volume, volumeDisabled, onVolume, onSolo, onSeekMs }: LaneRowProps) {
+function LaneRow({ lane, ms, durationMs, solo, canSolo, overlaps, blanked, markers, volume, volumeDisabled, onVolume, onSolo, onSeekMs }: LaneRowProps) {
     const { participant } = lane;
     const talking = isInside(lane.speaking, ms);
     const present = isInside(lane.present, ms);
@@ -311,6 +320,7 @@ function LaneRow({ lane, ms, durationMs, solo, canSolo, overlaps, blanked, volum
                 {lane.leaves.map(t => (
                     <div key={`l${t}`} className={cl("marker", "marker-leave")} style={{ left: percent(t, durationMs) }} title={`Left at ${formatTime(t)}`}><LeaveIcon size={10} /></div>
                 ))}
+                {markers.map(m => <div key={`${m.kind}${m.t}`} className={cl("marker-line", `marker-line-${m.kind}`)} style={{ left: percent(m.t, durationMs) }} />)}
                 <div className={cl("playhead")} />
             </div>
         </div>
@@ -378,6 +388,24 @@ function Player({ data, onDeleted }: { data: LoadedReplay; onDeleted(): void; })
 
     const ms = tenths * 100;
     const blanked = useMemo(() => meta.blanked ?? [], [meta]);
+    const rooms = useMemo<Room[]>(
+        () => meta.rooms?.length ? meta.rooms : [{ t: 0, channelId: "", guildName: meta.guildName, channelName: meta.channelName }],
+        [meta]
+    );
+    const markers = useMemo<Marker[]>(() => [
+        ...rooms.slice(1).map(r => ({
+            t: r.t,
+            kind: "room" as const,
+            label: `→ ${r.channelName}`,
+            title: `Moved to ${r.guildName ? `${r.guildName} - ` : ""}${r.channelName}`
+        })),
+        ...(meta.gaps ?? []).map(g => ({
+            t: g.t,
+            kind: "gap" as const,
+            label: `Out ${formatTime(g.durationMs)}`,
+            title: `You were out of voice for ${formatTime(g.durationMs)}. That time is cut from the audio`
+        }))
+    ], [meta, rooms]);
     const soloLane = lanes.find(l => l.participant.id === solo) ?? null;
     const soloSegments = useMemo(
         () => soloLane ? computeSoloSegments(soloLane, lanes, meta.hasYou, includeOverlaps, blanked) : [],
@@ -490,9 +518,9 @@ function Player({ data, onDeleted }: { data: LoadedReplay; onDeleted(): void; })
         <div className={cl("player")} ref={rootRef} onKeyDown={onKeyDown} tabIndex={-1}>
             <header className={cl("player-head")}>
                 <div className={cl("player-heading")}>
-                    <h2 className={cl("player-title")}>{meta.channelName}</h2>
+                    <h2 className={cl("player-title")}>{rooms.map(r => r.channelName).join(" → ")}</h2>
                     <div className={cl("player-sub")}>
-                        {meta.guildName || "Direct call"} · {formatDate(meta.createdAt)} · {formatTime(durationMs)} · {lanes.length} {lanes.length === 1 ? "person" : "people"}
+                        {[...new Set(rooms.map(r => r.guildName).filter(Boolean))].join(", ") || "Direct call"} ·{formatDate(meta.createdAt)} · {formatTime(durationMs)} · {lanes.length} {lanes.length === 1 ? "person" : "people"}
                     </div>
                 </div>
                 <div className={cl("player-actions")}>
@@ -554,6 +582,11 @@ function Player({ data, onDeleted }: { data: LoadedReplay; onDeleted(): void; })
                     <div className={cl("axis")}>
                         <div className={cl("axis-spacer")} />
                         <div className={cl("axis-track")}>
+                            {markers.map(m => (
+                                <span key={`${m.kind}${m.t}`} className={cl("axis-marker", `axis-marker-${m.kind}`)} style={{ left: percent(m.t, durationMs) }} title={m.title}>
+                                    {m.label}
+                                </span>
+                            ))}
                             {ticks.map(t => <span key={t} className={cl("tick")} style={{ left: percent(t, durationMs) }}>{formatTime(t)}</span>)}
                         </div>
                     </div>
@@ -568,6 +601,7 @@ function Player({ data, onDeleted }: { data: LoadedReplay; onDeleted(): void; })
                                 canSolo={lane.speaking.length > 0 && (!lane.isSelf || meta.hasYou)}
                                 overlaps={lane === soloLane ? soloOverlaps : []}
                                 blanked={blanked}
+                                markers={markers}
                                 volume={volumes[lane.participant.id] ?? 100}
                                 volumeDisabled={lane.isSelf && !meta.hasYou}
                                 onVolume={value => setVolumes(v => ({ ...v, [lane.participant.id]: value }))}
@@ -620,7 +654,10 @@ function ReplayList({ replays, selected, onSelect }: { replays: ReplaySummary[] 
                     aria-current={replay.id === selected}
                     onClick={() => onSelect(replay.id)}
                 >
-                    <span className={cl("list-channel")}>{replay.channelName}</span>
+                    <span className={cl("list-channel")}>
+                        {replay.recovered && <span className={cl("badge")}>Recovered</span>}
+                        {replay.title}
+                    </span>
                     <span className={cl("list-guild")}>{replay.guildName || "Direct call"}</span>
                     <span className={cl("list-meta")}>{formatDate(replay.createdAt)} · {formatTime(replay.durationMs)}</span>
                 </button>
