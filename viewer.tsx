@@ -1,0 +1,543 @@
+/*
+ * VoiceTimeMachine, a Vencord plugin
+ * Copyright (c) 2026 N3K4A
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
+
+import { Button } from "@components/Button";
+import ErrorBoundary from "@components/ErrorBoundary";
+import { classNameFactory } from "@utils/css";
+import { ModalCloseButton, ModalContent, ModalHeader, ModalRoot, ModalSize, openModal } from "@utils/modal";
+import { useCallback, useEffect, useMemo, useRef, useState } from "@webpack/common";
+import type { KeyboardEvent, PointerEvent } from "react";
+
+import { DeafenIcon, FolderIcon, JoinIcon, LeaveIcon, MicOffIcon, PauseIcon, PlayIcon, TrashIcon } from "./icons";
+import { Native } from "./ipc";
+import { buildLanes, formatDate, formatTime, intersect, isInside, Lane, mergeSegments, pickTickStep, Segment } from "./timeline";
+import type { ReplayMeta, ReplaySummary } from "./types";
+
+const cl = classNameFactory("vc-vr-");
+const SAMPLE_RATE = 48000;
+const SEEK_STEP_S = 5;
+// Solo playback starts slightly before each turn so the first syllable is not cut off
+const SOLO_PRE_ROLL_MS = 150;
+
+interface LoadedReplay {
+    meta: ReplayMeta;
+    mix: Int16Array;
+    you: Int16Array | null;
+}
+
+interface Engine {
+    duration: number;
+    readonly playing: boolean;
+    now(): number;
+    play(from?: number): void;
+    pause(): void;
+    seek(seconds: number): void;
+    setGains(others: number, you: number): void;
+    dispose(): void;
+}
+
+const toInt16 = (bytes: Uint8Array) => {
+    const aligned = bytes.byteOffset % 2 ? bytes.slice() : bytes;
+    return new Int16Array(aligned.buffer, aligned.byteOffset, aligned.byteLength >> 1);
+};
+
+// The mix contains your own voice, so "Others" is the mix minus your track. That keeps disk usage at two files per replay
+function createEngine({ meta, mix, you }: LoadedReplay): Engine {
+    const context = new AudioContext({ sampleRate: SAMPLE_RATE });
+    const duration = mix.length / SAMPLE_RATE;
+
+    const others = context.createBuffer(1, Math.max(1, mix.length), SAMPLE_RATE);
+    const othersData = others.getChannelData(0);
+    for (let i = 0; i < mix.length; i++) {
+        othersData[i] = (you ? mix[i] - Math.round(you[i] * meta.micGain) : mix[i]) / 32768;
+    }
+
+    let youBuffer: AudioBuffer | null = null;
+    if (you) {
+        youBuffer = context.createBuffer(1, Math.max(1, you.length), SAMPLE_RATE);
+        const youData = youBuffer.getChannelData(0);
+        for (let i = 0; i < you.length; i++) youData[i] = you[i] / 32768;
+    }
+
+    const othersGain = context.createGain();
+    const youGain = context.createGain();
+    othersGain.connect(context.destination);
+    youGain.connect(context.destination);
+
+    let sources: AudioBufferSourceNode[] = [];
+    let startedAt = 0;
+    let offset = 0;
+    let playing = false;
+
+    const stopSources = () => {
+        for (const source of sources) {
+            try { source.stop(); } catch { }
+            source.disconnect();
+        }
+        sources = [];
+    };
+
+    const now = () => playing ? Math.min(offset + context.currentTime - startedAt, duration) : offset;
+
+    const play = (from = now()) => {
+        if (from >= duration - 0.05) from = 0;
+        stopSources();
+        context.resume();
+        for (const [buffer, gain] of [[others, othersGain], [youBuffer, youGain]] as const) {
+            if (!buffer) continue;
+            const source = context.createBufferSource();
+            source.buffer = buffer;
+            source.connect(gain);
+            source.start(0, from);
+            sources.push(source);
+        }
+        startedAt = context.currentTime;
+        offset = from;
+        playing = true;
+    };
+
+    return {
+        duration,
+        get playing() { return playing; },
+        now,
+        play,
+        pause() {
+            offset = now();
+            stopSources();
+            playing = false;
+        },
+        seek(seconds) {
+            const target = Math.min(Math.max(seconds, 0), duration);
+            if (playing) play(target);
+            else offset = target;
+        },
+        setGains(othersValue, youValue) {
+            othersGain.gain.value = othersValue;
+            youGain.gain.value = youValue;
+        },
+        dispose() {
+            stopSources();
+            context.close().catch(() => { });
+        }
+    };
+}
+
+const percent = (ms: number, durationMs: number) => `${Math.min(100, Math.max(0, ms / durationMs * 100))}%`;
+const spanStyle = (segment: Segment, durationMs: number) => ({
+    left: percent(segment.start, durationMs),
+    width: percent(segment.end - segment.start, durationMs)
+});
+
+function Avatar({ lane, talking }: { lane: Lane; talking: boolean; }) {
+    const { avatar, name } = lane.participant;
+    const className = cl("avatar", talking && "avatar-talking");
+    return avatar
+        ? <img className={className} src={avatar} alt="" />
+        : <div className={cl("avatar", "avatar-fallback", talking && "avatar-talking")} aria-hidden="true">{name.charAt(0).toUpperCase()}</div>;
+}
+
+interface LaneRowProps {
+    lane: Lane;
+    ms: number;
+    durationMs: number;
+    solo: string | null;
+    canSolo: boolean;
+    overlaps: Segment[];
+    onSolo(id: string): void;
+    onSeekMs(ms: number): void;
+}
+
+function LaneRow({ lane, ms, durationMs, solo, canSolo, overlaps, onSolo, onSeekMs }: LaneRowProps) {
+    const { participant } = lane;
+    const talking = isInside(lane.speaking, ms);
+    const present = isInside(lane.present, ms);
+    const deafened = isInside(lane.deafened, ms);
+    const muted = isInside(lane.muted, ms);
+    const isSolo = solo === participant.id;
+
+    // Clicking a speaking bar jumps to the start of that turn, anywhere else seeks to the clicked spot
+    const onTrackPointerDown = (e: PointerEvent<HTMLDivElement>) => {
+        const rect = e.currentTarget.getBoundingClientRect();
+        const clicked = (e.clientX - rect.left) / rect.width * durationMs;
+        const turn = lane.speaking.find(s => clicked >= s.start && clicked < s.end);
+        onSeekMs(turn ? Math.max(0, turn.start - SOLO_PRE_ROLL_MS) : clicked);
+    };
+
+    return (
+        <div className={cl("lane", talking && "lane-talking", !present && "lane-absent", isSolo && "lane-solo")}>
+            <div className={cl("lane-info")}>
+                <Avatar lane={lane} talking={talking} />
+                <div className={cl("lane-names")}>
+                    <span className={cl("lane-name")}>
+                        {participant.name}
+                        {lane.isSelf && <span className={cl("lane-you")}>you</span>}
+                    </span>
+                    <span className={cl("lane-sub")}>
+                        {deafened
+                            ? <><DeafenIcon size={12} /> Deafened</>
+                            : muted
+                                ? <><MicOffIcon size={12} /> Muted</>
+                                : !present
+                                    ? "Not in the call"
+                                    : `Talked ${formatTime(lane.talkMs)}`}
+                    </span>
+                </div>
+                <button
+                    className={cl("solo")}
+                    aria-pressed={isSolo}
+                    disabled={!canSolo}
+                    title={canSolo ? `Only play the moments ${participant.name} is talking` : "Nothing to play for this person"}
+                    onClick={() => onSolo(participant.id)}
+                >
+                    Solo
+                </button>
+            </div>
+            <div className={cl("track")} onPointerDown={onTrackPointerDown}>
+                {lane.present.map((s, i) => <div key={`p${i}`} className={cl("band-present")} style={spanStyle(s, durationMs)} />)}
+                {lane.muted.map((s, i) => (
+                    <div key={`m${i}`} className={cl("band-muted")} style={spanStyle(s, durationMs)} title={`Muted ${formatTime(s.start)} – ${formatTime(s.end)}`} />
+                ))}
+                {lane.deafened.map((s, i) => (
+                    <div key={`d${i}`} className={cl("band-deafened")} style={spanStyle(s, durationMs)} title={`Deafened ${formatTime(s.start)} – ${formatTime(s.end)}`} />
+                ))}
+                {lane.speaking.map((s, i) => (
+                    <div key={`s${i}`} className={cl("speech")} style={spanStyle(s, durationMs)} title={`${participant.name} talking ${formatTime(s.start)} – ${formatTime(s.end)}`} />
+                ))}
+                {overlaps.map((s, i) => (
+                    <div key={`o${i}`} className={cl("overlap")} style={spanStyle(s, durationMs)} title="Someone else was talking at the same time" />
+                ))}
+                {lane.joins.map(t => (
+                    <div key={`j${t}`} className={cl("marker", "marker-join")} style={{ left: percent(t, durationMs) }} title={`Joined at ${formatTime(t)}`}><JoinIcon size={10} /></div>
+                ))}
+                {lane.leaves.map(t => (
+                    <div key={`l${t}`} className={cl("marker", "marker-leave")} style={{ left: percent(t, durationMs) }} title={`Left at ${formatTime(t)}`}><LeaveIcon size={10} /></div>
+                ))}
+                <div className={cl("playhead")} />
+            </div>
+        </div>
+    );
+}
+
+function SeekBar({ engine, ms, durationMs }: { engine: Engine; ms: number; durationMs: number; }) {
+    const seekTo = (e: PointerEvent<HTMLDivElement>) => {
+        const rect = e.currentTarget.getBoundingClientRect();
+        engine.seek((e.clientX - rect.left) / rect.width * engine.duration);
+    };
+
+    const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
+        const actions: Record<string, () => void> = {
+            ArrowLeft: () => engine.seek(engine.now() - SEEK_STEP_S),
+            ArrowRight: () => engine.seek(engine.now() + SEEK_STEP_S),
+            Home: () => engine.seek(0),
+            End: () => engine.seek(engine.duration)
+        };
+        if (!actions[e.key]) return;
+        e.preventDefault();
+        e.stopPropagation();
+        actions[e.key]();
+    };
+
+    return (
+        <div
+            className={cl("seek")}
+            role="slider"
+            tabIndex={0}
+            aria-label="Playback position"
+            aria-valuemin={0}
+            aria-valuemax={Math.round(durationMs / 1000)}
+            aria-valuenow={Math.round(ms / 1000)}
+            aria-valuetext={`${formatTime(ms)} of ${formatTime(durationMs)}`}
+            onPointerDown={e => {
+                e.currentTarget.setPointerCapture(e.pointerId);
+                seekTo(e);
+            }}
+            onPointerMove={e => e.currentTarget.hasPointerCapture(e.pointerId) && seekTo(e)}
+            onKeyDown={onKeyDown}
+        >
+            <div className={cl("seek-rail")}>
+                <div className={cl("seek-fill")} />
+            </div>
+            <div className={cl("seek-thumb")} />
+        </div>
+    );
+}
+
+function Player({ data, onDeleted }: { data: LoadedReplay; onDeleted(): void; }) {
+    const { meta } = data;
+    const durationMs = meta.durationMs;
+    const lanes = useMemo(() => buildLanes(meta), [meta]);
+    const engine = useMemo(() => createEngine(data), [data]);
+    const rootRef = useRef<HTMLDivElement>(null);
+
+    const [tenths, setTenths] = useState(0);
+    const [playing, setPlaying] = useState(false);
+    const [tracks, setTracks] = useState({ others: true, you: true });
+    const [solo, setSolo] = useState<string | null>(null);
+    const [confirmDelete, setConfirmDelete] = useState(false);
+
+    const ms = tenths * 100;
+    const soloLane = lanes.find(l => l.participant.id === solo) ?? null;
+    const soloSegments = useMemo(() => soloLane ? mergeSegments(soloLane.speaking, 600) : [], [soloLane]);
+    const soloOverlaps = useMemo(() => {
+        if (!soloLane) return [];
+        const othersTalking = mergeSegments(lanes.filter(l => l !== soloLane).flatMap(l => l.speaking), 0);
+        return intersect(soloLane.speaking, othersTalking);
+    }, [soloLane, lanes]);
+
+    const soloRef = useRef(soloSegments);
+    soloRef.current = soloSegments;
+
+    useEffect(() => () => engine.dispose(), [engine]);
+
+    useEffect(() => {
+        const soloSelf = soloLane?.isSelf && meta.hasYou;
+        if (soloLane) engine.setGains(soloSelf ? 0 : 1, soloSelf ? 1 : 0);
+        else engine.setGains(tracks.others ? 1 : 0, tracks.you ? 1 : 0);
+    }, [engine, soloLane, tracks, meta.hasYou]);
+
+    useEffect(() => {
+        let frame = 0;
+        const tick = () => {
+            let t = engine.now();
+
+            if (engine.playing) {
+                const segments = soloRef.current;
+                const tMs = t * 1000;
+                // Solo mode skips straight to the next time the chosen person talks
+                if (segments.length && !segments.some(s => tMs >= s.start - SOLO_PRE_ROLL_MS - 50 && tMs < s.end)) {
+                    const next = segments.find(s => s.start > tMs);
+                    if (next) engine.seek(Math.max(0, (next.start - SOLO_PRE_ROLL_MS) / 1000));
+                    else engine.seek(engine.duration);
+                    t = engine.now();
+                }
+                if (t >= engine.duration) {
+                    engine.pause();
+                    setPlaying(false);
+                }
+            }
+
+            rootRef.current?.style.setProperty("--vr-progress", String(engine.duration ? t / engine.duration : 0));
+            const nextTenths = Math.floor(t * 10);
+            setTenths(prev => prev === nextTenths ? prev : nextTenths);
+            frame = requestAnimationFrame(tick);
+        };
+        frame = requestAnimationFrame(tick);
+        return () => cancelAnimationFrame(frame);
+    }, [engine]);
+
+    const togglePlay = useCallback(() => {
+        if (engine.playing) engine.pause();
+        else engine.play();
+        setPlaying(engine.playing);
+    }, [engine]);
+
+    const toggleSolo = (id: string) => {
+        const next = solo === id ? null : id;
+        setSolo(next);
+        const lane = lanes.find(l => l.participant.id === next);
+        if (lane?.speaking.length) {
+            const current = engine.now() * 1000;
+            const turn = lane.speaking.find(s => s.end > current) ?? lane.speaking[0];
+            engine.seek(Math.max(0, (turn.start - SOLO_PRE_ROLL_MS) / 1000));
+            if (!engine.playing) {
+                engine.play();
+                setPlaying(true);
+            }
+        }
+    };
+
+    const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
+        const tag = (e.target as HTMLElement).tagName;
+        if (tag === "INPUT" || tag === "BUTTON") return;
+        if (e.key === " ") {
+            e.preventDefault();
+            togglePlay();
+        } else if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
+            e.preventDefault();
+            engine.seek(engine.now() + (e.key === "ArrowLeft" ? -SEEK_STEP_S : SEEK_STEP_S));
+        }
+    };
+
+    const onDelete = async () => {
+        if (!confirmDelete) return setConfirmDelete(true);
+        engine.pause();
+        await Native.deleteReplay(meta.id);
+        onDeleted();
+    };
+
+    const speakingNow = lanes.filter(l => isInside(l.speaking, ms));
+    const tickStep = pickTickStep(durationMs);
+    const ticks: number[] = [];
+    for (let t = 0; t <= durationMs; t += tickStep) ticks.push(t);
+
+    return (
+        <div className={cl("player")} ref={rootRef} onKeyDown={onKeyDown} tabIndex={-1}>
+            <header className={cl("player-head")}>
+                <div className={cl("player-heading")}>
+                    <h2 className={cl("player-title")}>{meta.channelName}</h2>
+                    <div className={cl("player-sub")}>
+                        {meta.guildName || "Direct call"} · {formatDate(meta.createdAt)} · {formatTime(durationMs)} · {lanes.length} {lanes.length === 1 ? "person" : "people"}
+                    </div>
+                </div>
+                <div className={cl("player-actions")}>
+                    <Button size="small" variant="secondary" onClick={() => Native.showReplay(meta.id)}>
+                        <FolderIcon size={16} /> Show File
+                    </Button>
+                    <Button
+                        size="small"
+                        variant={confirmDelete ? "dangerPrimary" : "dangerSecondary"}
+                        onClick={onDelete}
+                        onBlur={() => setConfirmDelete(false)}
+                    >
+                        <TrashIcon size={16} /> {confirmDelete ? "Confirm Delete" : "Delete"}
+                    </Button>
+                </div>
+            </header>
+
+            <div className={cl("transport")}>
+                <button className={cl("play")} onClick={togglePlay} aria-label={playing ? "Pause" : "Play"}>
+                    {playing ? <PauseIcon size={20} /> : <PlayIcon size={20} />}
+                </button>
+                <span className={cl("time")}>{formatTime(ms)} <span className={cl("time-total")}>/ {formatTime(durationMs)}</span></span>
+                <SeekBar engine={engine} ms={ms} durationMs={durationMs} />
+                <div className={cl("tracks")} role="group" aria-label="Audio tracks">
+                    <label className={cl("track-toggle", solo != null && "track-toggle-disabled")}>
+                        <input type="checkbox" checked={tracks.others} disabled={solo != null} onChange={e => setTracks(t => ({ ...t, others: e.target.checked }))} />
+                        Others
+                    </label>
+                    {meta.hasYou && (
+                        <label className={cl("track-toggle", solo != null && "track-toggle-disabled")}>
+                            <input type="checkbox" checked={tracks.you} disabled={solo != null} onChange={e => setTracks(t => ({ ...t, you: e.target.checked }))} />
+                            You
+                        </label>
+                    )}
+                </div>
+            </div>
+
+            <div className={cl("now")}>
+                {soloLane
+                    ? <>Solo: <b>{soloLane.participant.name}</b>. Only their turns play{soloLane.isSelf && meta.hasYou ? ", from your own mic track" : "; yellow marks spots where someone talked over them"}.</>
+                    : speakingNow.length
+                        ? <>Talking now: <b>{speakingNow.map(l => l.participant.name).join(", ")}</b></>
+                        : "Nobody is talking right now"}
+            </div>
+
+            {lanes.length ? (
+                <div className={cl("timeline")}>
+                    <div className={cl("axis")}>
+                        <div className={cl("axis-spacer")} />
+                        <div className={cl("axis-track")}>
+                            {ticks.map(t => <span key={t} className={cl("tick")} style={{ left: percent(t, durationMs) }}>{formatTime(t)}</span>)}
+                        </div>
+                    </div>
+                    <div className={cl("lanes")}>
+                        {lanes.map(lane => (
+                            <LaneRow
+                                key={lane.participant.id}
+                                lane={lane}
+                                ms={ms}
+                                durationMs={durationMs}
+                                solo={solo}
+                                canSolo={lane.speaking.length > 0 && (!lane.isSelf || meta.hasYou)}
+                                overlaps={lane === soloLane ? soloOverlaps : []}
+                                onSolo={toggleSolo}
+                                onSeekMs={t => engine.seek(t / 1000)}
+                            />
+                        ))}
+                    </div>
+                    <div className={cl("legend")}>
+                        <span><i className={cl("swatch", "swatch-speech")} /> Talking</span>
+                        <span><i className={cl("swatch", "swatch-muted")} /> Muted</span>
+                        <span><i className={cl("swatch", "swatch-deafened")} /> Deafened</span>
+                        <span><i className={cl("swatch", "swatch-overlap")} /> Talked over (solo)</span>
+                        <span><JoinIcon size={10} /> Joined <LeaveIcon size={10} /> Left</span>
+                        <span className={cl("legend-keys")}>Space play/pause · ← → 5 seconds · click a bar to jump to it</span>
+                    </div>
+                </div>
+            ) : (
+                <div className={cl("empty")}>No voice activity was recorded in this replay.</div>
+            )}
+        </div>
+    );
+}
+
+function ReplayLoader({ id, onDeleted }: { id: string; onDeleted(): void; }) {
+    const [data, setData] = useState<LoadedReplay | null>(null);
+    const [error, setError] = useState<string | null>(null);
+
+    useEffect(() => {
+        let cancelled = false;
+        Native.readReplay(id)
+            .then(({ meta, mix, you }) => !cancelled && setData({ meta, mix: toInt16(mix), you: you ? toInt16(you) : null }))
+            .catch(e => !cancelled && setError(e instanceof Error ? e.message : String(e)));
+        return () => { cancelled = true; };
+    }, [id]);
+
+    if (error) return <div className={cl("empty")}>This replay could not be opened: {error}</div>;
+    if (!data) return <div className={cl("empty")}>Loading replay…</div>;
+    return <Player data={data} onDeleted={onDeleted} />;
+}
+
+function ReplayList({ replays, selected, onSelect }: { replays: ReplaySummary[] | null; selected: string | null; onSelect(id: string): void; }) {
+    return (
+        <nav className={cl("list")} aria-label="Saved replays">
+            {replays?.map(replay => (
+                <button
+                    key={replay.id}
+                    className={cl("list-item", replay.id === selected && "list-item-selected")}
+                    aria-current={replay.id === selected}
+                    onClick={() => onSelect(replay.id)}
+                >
+                    <span className={cl("list-channel")}>{replay.channelName}</span>
+                    <span className={cl("list-guild")}>{replay.guildName || "Direct call"}</span>
+                    <span className={cl("list-meta")}>{formatDate(replay.createdAt)} · {formatTime(replay.durationMs)}</span>
+                </button>
+            ))}
+        </nav>
+    );
+}
+
+function ReplayViewer({ modalProps, initialId }: { modalProps: any; initialId?: string; }) {
+    const [replays, setReplays] = useState<ReplaySummary[] | null>(null);
+    const [selected, setSelected] = useState<string | null>(initialId ?? null);
+
+    const reload = useCallback(async () => {
+        const list = await Native.listReplays();
+        setReplays(list);
+        setSelected(current => current && list.some(r => r.id === current) ? current : list[0]?.id ?? null);
+    }, []);
+
+    useEffect(() => { reload(); }, [reload]);
+
+    return (
+        <ModalRoot {...modalProps} size={ModalSize.LARGE} className={cl("modal")}>
+            <ModalHeader className={cl("header")}>
+                <h1 className={cl("title")}>Voice Replays</h1>
+                <ModalCloseButton onClick={modalProps.onClose} />
+            </ModalHeader>
+            <ModalContent className={cl("content")}>
+                {replays?.length === 0 ? (
+                    <div className={cl("empty", "empty-large")}>
+                        No replays yet. Click the replay button next to mute, or press your save shortcut, while you are in a voice channel.
+                    </div>
+                ) : (
+                    <div className={cl("layout")}>
+                        <ReplayList replays={replays} selected={selected} onSelect={setSelected} />
+                        {selected
+                            ? <ReplayLoader key={selected} id={selected} onDeleted={reload} />
+                            : <div className={cl("empty")}>Loading…</div>}
+                    </div>
+                )}
+            </ModalContent>
+        </ModalRoot>
+    );
+}
+
+const SafeViewer = ErrorBoundary.wrap(ReplayViewer, { noop: false });
+
+export function openReplayViewer(replayId?: string) {
+    openModal(props => <SafeViewer modalProps={props} initialId={replayId} />);
+}
