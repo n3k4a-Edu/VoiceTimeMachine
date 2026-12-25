@@ -935,10 +935,34 @@ function ReplayLoader({ id, onDeleted, onShowPerson }: { id: string; onDeleted()
     return <Player data={data} onDeleted={onDeleted} onShowPerson={onShowPerson} />;
 }
 
+const dayKey = (t: number) => new Date(t).toDateString();
+const clock = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
+
+function dayLabel(t: number) {
+    const yesterday = new Date();
+    yesterday.setDate(yesterday.getDate() - 1);
+    if (dayKey(t) === dayKey(Date.now())) return "Today";
+    if (dayKey(t) === dayKey(yesterday.getTime())) return "Yesterday";
+    return new Date(t).toLocaleDateString(undefined, { weekday: "long", month: "long", day: "numeric", year: "numeric" });
+}
+
+// Replays are grouped by the day they were recorded, newest day first, with how much was recorded that day
 function ReplayList({ replays, selected, onSelect }: { replays: ReplaySummary[] | null; selected: string | null; onSelect(id: string): void; }) {
+    const days: { key: string; start: number; replays: ReplaySummary[]; }[] = [];
+    for (const replay of replays ?? []) {
+        const start = replay.startedAt;
+        const day = days.find(d => d.key === dayKey(start));
+        if (day) day.replays.push(replay);
+        else days.push({ key: dayKey(start), start, replays: [replay] });
+    }
     return (
         <nav className={cl("list")} aria-label="Saved replays">
-            {replays?.map(replay => (
+            {days.map(day => [
+                <div key={`day-${day.key}`} className={cl("list-day")}>
+                    <span>{dayLabel(day.start)}</span>
+                    <span className={cl("list-day-total")}>{day.replays.length} · {formatTime(day.replays.reduce((sum, r) => sum + r.durationMs, 0))}</span>
+                </div>,
+                ...day.replays.map(replay => (
                 <button
                     key={replay.id}
                     className={cl("list-item", replay.id === selected && "list-item-selected")}
@@ -953,10 +977,11 @@ function ReplayList({ replays, selected, onSelect }: { replays: ReplaySummary[] 
                             {replay.title}
                         </span>
                         <span className={cl("list-guild")}>{replay.guildName || "Direct call"}</span>
-                        <span className={cl("list-meta")}>{formatDate(replay.createdAt)} · {formatTime(replay.durationMs)}</span>
+                        <span className={cl("list-meta")}>{clock.format(replay.startedAt)} – {clock.format(replay.createdAt)} · {formatTime(replay.durationMs)}</span>
                     </span>
                 </button>
-            ))}
+                ))
+            ])}
         </nav>
     );
 }
