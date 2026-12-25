@@ -370,38 +370,54 @@ function Player({ data, onDeleted }: { data: LoadedReplay; onDeleted(): void; })
 
     const [tenths, setTenths] = useState(0);
     const [playing, setPlaying] = useState(false);
-    const [tracks, setTracks] = useState({ others: true, you: true });
+    const [volumes, setVolumes] = useState<Record<string, number>>({});
+    const [otherSounds, setOtherSounds] = useState(100);
     const [solo, setSolo] = useState<string | null>(null);
     const [includeOverlaps, setIncludeOverlaps] = useState(false);
     const [confirmDelete, setConfirmDelete] = useState(false);
 
     const ms = tenths * 100;
+    const blanked = useMemo(() => meta.blanked ?? [], [meta]);
     const soloLane = lanes.find(l => l.participant.id === solo) ?? null;
-    const soloSegments = useMemo(() => soloLane ? computeSoloSegments(soloLane, lanes, meta.hasYou, includeOverlaps) : [], [soloLane, lanes, meta.hasYou, includeOverlaps]);
+    const soloSegments = useMemo(
+        () => soloLane ? computeSoloSegments(soloLane, lanes, meta.hasYou, includeOverlaps, blanked) : [],
+        [soloLane, lanes, meta.hasYou, includeOverlaps, blanked]
+    );
     const soloOverlaps = useMemo(() => {
         if (!soloLane) return [];
         return intersect(soloLane.speaking, othersSpeaking(soloLane, lanes));
     }, [soloLane, lanes]);
+    // Your own voice is not in the mix (Discord never plays it back), so only other people decide the mix volume
+    const audibleLanes = useMemo(
+        () => lanes.filter(l => !l.isSelf).map(l => ({ id: l.participant.id, speech: padSegments(l.speaking, SPEECH_PAD_BEFORE_MS, SPEECH_PAD_AFTER_MS) })),
+        [lanes]
+    );
+    const selfId = lanes.find(l => l.isSelf)?.participant.id;
 
-    const soloRef = useRef(soloSegments);
-    soloRef.current = soloSegments;
+    const live = useRef({ soloSegments, soloSelf: false, solo, volumes, otherSounds });
+    live.current = { soloSegments, soloSelf: !!soloLane?.isSelf && meta.hasYou, solo, volumes, otherSounds };
 
     useEffect(() => () => engine.dispose(), [engine]);
-
-    useEffect(() => {
-        const soloSelf = soloLane?.isSelf && meta.hasYou;
-        if (soloLane) engine.setGains(soloSelf ? 0 : 1, soloSelf ? 1 : 0);
-        else engine.setGains(tracks.others ? 1 : 0, tracks.you ? 1 : 0);
-    }, [engine, soloLane, tracks, meta.hasYou]);
 
     useEffect(() => {
         let frame = 0;
         const tick = () => {
             let t = engine.now();
+            const state = live.current;
+            const volumeOf = (id: string) => (state.volumes[id] ?? 100) / 100;
+
+            // The mix is one track, so a person's volume can only apply while they are the one talking.
+            // When people overlap, the lowest volume wins so turning someone down never lets them through
+            const tMs = t * 1000;
+            const speakers = audibleLanes.filter(l => isInside(l.speech, tMs));
+            const othersVolume = speakers.length ? Math.min(...speakers.map(l => volumeOf(l.id))) : state.otherSounds / 100;
+            const youVolume = selfId ? volumeOf(selfId) : 1;
+
+            if (state.solo) engine.setGains(state.soloSelf ? 0 : 1, state.soloSelf ? youVolume || 1 : 0);
+            else engine.setGains(othersVolume, youVolume);
 
             if (engine.playing) {
-                const segments = soloRef.current;
-                const tMs = t * 1000;
+                const segments = state.soloSegments;
                 // Solo mode skips straight to the next moment the chosen person talks alone. Segments already include the pre-roll
                 if (segments.length && !segments.some(s => tMs >= s.start - 30 && tMs < s.end)) {
                     const next = segments.find(s => s.start > tMs);
@@ -422,7 +438,7 @@ function Player({ data, onDeleted }: { data: LoadedReplay; onDeleted(): void; })
         };
         frame = requestAnimationFrame(tick);
         return () => cancelAnimationFrame(frame);
-    }, [engine]);
+    }, [engine, audibleLanes, selfId]);
 
     const togglePlay = useCallback(() => {
         if (engine.playing) engine.pause();
@@ -434,7 +450,7 @@ function Player({ data, onDeleted }: { data: LoadedReplay; onDeleted(): void; })
         const next = solo === id ? null : id;
         setSolo(next);
         const lane = lanes.find(l => l.participant.id === next);
-        const segments = lane ? computeSoloSegments(lane, lanes, meta.hasYou, includeOverlaps) : [];
+        const segments = lane ? computeSoloSegments(lane, lanes, meta.hasYou, includeOverlaps, blanked) : [];
         if (segments.length) {
             const current = engine.now() * 1000;
             const turn = segments.find(s => s.end > current) ?? segments[0];
@@ -500,17 +516,14 @@ function Player({ data, onDeleted }: { data: LoadedReplay; onDeleted(): void; })
                 </button>
                 <span className={cl("time")}>{formatTime(ms)} <span className={cl("time-total")}>/ {formatTime(durationMs)}</span></span>
                 <SeekBar engine={engine} ms={ms} durationMs={durationMs} />
-                <div className={cl("tracks")} role="group" aria-label="Audio tracks">
-                    <label className={cl("track-toggle", solo != null && "track-toggle-disabled")}>
-                        <input type="checkbox" checked={tracks.others} disabled={solo != null} onChange={e => setTracks(t => ({ ...t, others: e.target.checked }))} />
-                        Others
-                    </label>
-                    {meta.hasYou && (
-                        <label className={cl("track-toggle", solo != null && "track-toggle-disabled")}>
-                            <input type="checkbox" checked={tracks.you} disabled={solo != null} onChange={e => setTracks(t => ({ ...t, you: e.target.checked }))} />
-                            You
-                        </label>
-                    )}
+                <div className={cl("tracks")}>
+                    <span className={cl("tracks-label")}>Other sounds</span>
+                    <VolumeControl
+                        label="other sounds"
+                        value={otherSounds}
+                        title="Audio while nobody is talking, like notification sounds and the soundboard"
+                        onChange={setOtherSounds}
+                    />
                 </div>
             </div>
 
@@ -554,6 +567,10 @@ function Player({ data, onDeleted }: { data: LoadedReplay; onDeleted(): void; })
                                 solo={solo}
                                 canSolo={lane.speaking.length > 0 && (!lane.isSelf || meta.hasYou)}
                                 overlaps={lane === soloLane ? soloOverlaps : []}
+                                blanked={blanked}
+                                volume={volumes[lane.participant.id] ?? 100}
+                                volumeDisabled={lane.isSelf && !meta.hasYou}
+                                onVolume={value => setVolumes(v => ({ ...v, [lane.participant.id]: value }))}
                                 onSolo={toggleSolo}
                                 onSeekMs={t => engine.seek(t / 1000)}
                             />
@@ -565,7 +582,8 @@ function Player({ data, onDeleted }: { data: LoadedReplay; onDeleted(): void; })
                         <span><i className={cl("swatch", "swatch-deafened")} /> Deafened</span>
                         <span><i className={cl("swatch", "swatch-overlap")} /> Talked over (solo)</span>
                         <span><JoinIcon size={10} /> Joined <LeaveIcon size={10} /> Left</span>
-                        <span className={cl("legend-keys")}>Space play/pause · ← → 5 seconds · click a bar to jump to it</span>
+                        {blanked.length > 0 && <span><i className={cl("swatch", "swatch-blanked")} /> Not recorded (replay playing)</span>}
+                        <span className={cl("legend-keys")}>Volumes apply while that person talks · overlapping speech uses the lowest volume</span>
                     </div>
                 </div>
             ) : (
