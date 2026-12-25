@@ -9,19 +9,15 @@ import { createHash } from "crypto";
 import { app, BrowserWindow, dialog, globalShortcut, IpcMainInvokeEvent, Notification, shell } from "electron";
 import addonBase64 from "file://voice_capture.node?base64";
 import { existsSync, mkdirSync, writeFileSync } from "fs";
-import { mkdir, readdir, readFile, rm, writeFile } from "fs/promises";
-import { basename, join } from "path";
+import { mkdir, readdir, readFile, rm } from "fs/promises";
+import { join } from "path";
 
-import type { Participant, ReplayConfig, ReplayEvent, ReplayMeta, ReplayStatus, ReplaySummary, SaveResult } from "./types";
+import { bufferedMs, Chunk, createBufferState, DATA_FOLDER, lastRecordedEnd, replayPaths, saveState, trimState, WAV_HEADER_SIZE } from "./buffer";
+import { clearSpool, deleteRecovery, findRecovery, flushSpool, loadRecovery, spoolChunk, spoolEvents } from "./spool";
+import type { Participant, RecoveryInfo, ReplayConfig, ReplayEvent, ReplayMeta, ReplayStatus, ReplaySummary, SaveResult } from "./types";
 
-const SAMPLE_RATE = 48000;
 const POLL_INTERVAL_MS = 250;
-// Packets closer than this to the expected position are treated as contiguous, which hides timestamp jitter
-const CONTIGUOUS_TOLERANCE_MS = 15;
-const SILENCE_THRESHOLD = 48;
-const SILENCE_PADDING_MS = 250;
-const DATA_FOLDER = ".replay-data";
-const WAV_HEADER_SIZE = 44;
+const SPOOL_INTERVAL_MS = 10_000;
 
 // Unbroken audio. Silence is the gap between two runs
 interface CaptureRun {
@@ -35,26 +31,15 @@ interface CaptureAddon {
     close(): void;
 }
 
-interface Chunk {
-    startMs: number;
-    pcm: Int16Array;
-}
-
 let addon: CaptureAddon | null = null;
 let pollTimer: ReturnType<typeof setInterval> | null = null;
+let spoolTimer: ReturnType<typeof setInterval> | null = null;
 let capturing = false;
 let captureError: string | null = null;
-let sessionStart = 0;
-let sessionEnd = 0;
-let loopbackChunks: Chunk[] = [];
-let micChunks: Chunk[] = [];
-let events: ReplayEvent[] = [];
-// Latest event per user and type that was trimmed from the buffer, so the state at the start of a replay is still known
-const baseline = new Map<string, ReplayEvent>();
+// Survives leaving and rejoining voice. Only data older than the buffer length is dropped
+const live = createBufferState();
 const participants = new Map<string, Participant>();
-// The viewer plays inside Discord, so its audio lands in the loopback capture. These ranges get silenced when saving
-let viewerPlayingSince: number | null = null;
-let viewerPlayback: { start: number; end: number; }[] = [];
+let recovery: { dir: string; info: RecoveryInfo; } | null = null;
 let lastSave: SaveResult | null = null;
 let saveCounter = 0;
 let hotkey = "";
@@ -65,6 +50,7 @@ let config: ReplayConfig = {
     saveFolder: "",
     trimSilence: true,
     micVolume: 100,
+    channelId: null,
     guildName: "",
     channelName: "Voice",
     selfId: ""
@@ -89,35 +75,33 @@ function loadAddon() {
     return addon = module.exports;
 }
 
-const msToFrames = (ms: number) => Math.round(ms * SAMPLE_RATE / 1000);
-const framesToMs = (frames: number) => frames * 1000 / SAMPLE_RATE;
-const chunkEnd = (chunk: Chunk) => chunk.startMs + framesToMs(chunk.pcm.length);
-const eventKey = (event: ReplayEvent) => `${event.type}:${event.userId}`;
+const trimLive = () => trimState(live, Date.now() - config.maxSeconds * 1000 - 1000);
 
-function trimChunks(chunks: Chunk[], cutoff: number) {
-    let drop = 0;
-    while (drop < chunks.length && chunkEnd(chunks[drop]) < cutoff) drop++;
-    if (drop) chunks.splice(0, drop);
+function addChunk(kind: "loopback" | "mic", chunk: Chunk) {
+    live[kind].push(chunk);
+    spoolChunk(kind, chunk);
 }
 
-function trimBuffers() {
-    if (!capturing) return;
-    const cutoff = Date.now() - config.maxSeconds * 1000 - 1000;
-    trimChunks(loopbackChunks, cutoff);
-    trimChunks(micChunks, cutoff);
-
-    viewerPlayback = viewerPlayback.filter(r => r.end >= cutoff);
-
-    let drop = 0;
-    while (drop < events.length && events[drop].t < cutoff) {
-        baseline.set(eventKey(events[drop]), events[drop]);
-        drop++;
-    }
-    if (drop) events.splice(0, drop);
+// Starts a new room entry whenever capture runs in a different channel than the last one
+function noteRoom() {
+    const { channelId, guildName, channelName } = config;
+    if (!capturing || !channelId || live.rooms[live.rooms.length - 1]?.channelId === channelId) return;
+    live.rooms.push({ t: Date.now(), channelId, guildName, channelName });
 }
 
 function storeRuns(runs: CaptureRun[]) {
-    for (const { startMs, samples } of runs) loopbackChunks.push({ startMs, pcm: samples });
+    for (const { startMs, samples } of runs) addChunk("loopback", { startMs, pcm: samples });
+}
+
+function closeRecording() {
+    const last = live.recorded[live.recorded.length - 1];
+    if (last && last.end == null) last.end = Date.now();
+}
+
+function stopTimers() {
+    if (pollTimer) clearInterval(pollTimer);
+    if (spoolTimer) clearInterval(spoolTimer);
+    pollTimer = spoolTimer = null;
 }
 
 function poll() {
@@ -129,16 +113,12 @@ function poll() {
     if (error) captureError = error;
     if (!recording && capturing) {
         capturing = false;
-        sessionEnd = Date.now();
-        stopPolling();
+        closeRecording();
+        stopTimers();
+        flushSpool(live, participants, config);
     }
 
-    trimBuffers();
-}
-
-function stopPolling() {
-    if (pollTimer) clearInterval(pollTimer);
-    pollTimer = null;
+    if (capturing) trimLive();
 }
 
 export async function start(_: IpcMainInvokeEvent): Promise<{ ok: boolean; fresh?: boolean; error?: string; }> {
@@ -151,250 +131,77 @@ export async function start(_: IpcMainInvokeEvent): Promise<{ ok: boolean; fresh
         return { ok: false, error: captureError };
     }
 
-    loopbackChunks = [];
-    micChunks = [];
-    events = [];
-    baseline.clear();
     captureError = null;
     capturing = true;
-    sessionStart = Date.now();
-    sessionEnd = 0;
+    trimLive();
+    live.recorded.push({ start: Date.now(), end: null });
+    noteRoom();
     pollTimer = setInterval(poll, POLL_INTERVAL_MS);
+    spoolTimer = setInterval(() => flushSpool(live, participants, config), SPOOL_INTERVAL_MS);
     return { ok: true, fresh: true };
 }
 
-// The buffer is kept after stopping so the last moments of a call can still be saved after leaving it
+// The buffer is kept after stopping, so the end of a call can still be saved and rejoining continues it
 export async function stop(_: IpcMainInvokeEvent) {
     if (!capturing) return;
 
-    stopPolling();
+    stopTimers();
     capturing = false;
     if (addon) {
         addon.close();
         storeRuns(addon.drain().runs);
     }
-    sessionEnd = Date.now();
+    closeRecording();
+    await flushSpool(live, participants, config);
 }
 
 export function configure(_: IpcMainInvokeEvent, newConfig: Partial<ReplayConfig>) {
     config = { ...config, ...newConfig };
-    trimBuffers();
+    noteRoom();
+    if (capturing) trimLive();
 }
 
 export function pushMic(_: IpcMainInvokeEvent, startMs: number, pcm: Uint8Array) {
     if (!capturing || pcm.byteLength < 2) return;
     const samples = new Int16Array(pcm.buffer, pcm.byteOffset, pcm.byteLength >> 1).slice();
-    micChunks.push({ startMs, pcm: samples });
+    addChunk("mic", { startMs, pcm: samples });
 }
 
 export function pushEvents(_: IpcMainInvokeEvent, newEvents: ReplayEvent[]) {
     if (!capturing) return;
-    events.push(...newEvents);
-}
-
-export function setViewerPlayback(_: IpcMainInvokeEvent, playing: boolean) {
-    const now = Date.now();
-    if (playing && viewerPlayingSince == null) {
-        viewerPlayingSince = now;
-    } else if (!playing && viewerPlayingSince != null) {
-        viewerPlayback.push({ start: viewerPlayingSince, end: now });
-        viewerPlayingSince = null;
-    }
-}
-
-// Output latency means the viewer's audio reaches the capture a little after play and keeps coming briefly after pause
-const VIEWER_PAD_BEFORE_MS = 100;
-const VIEWER_PAD_AFTER_MS = 400;
-
-function viewerRanges(startMs: number, endMs: number) {
-    const ranges = viewerPlayingSince != null ? [...viewerPlayback, { start: viewerPlayingSince, end: endMs }] : viewerPlayback;
-    return ranges
-        .map(r => ({ start: Math.max(startMs, r.start - VIEWER_PAD_BEFORE_MS), end: Math.min(endMs, r.end + VIEWER_PAD_AFTER_MS) }))
-        .filter(r => r.end > r.start);
+    live.events.push(...newEvents);
+    spoolEvents(newEvents);
 }
 
 export function pushParticipants(_: IpcMainInvokeEvent, newParticipants: Participant[]) {
     for (const participant of newParticipants) participants.set(participant.id, participant);
 }
 
-// Places chunks on a timeline of the given length. Gaps become silence and slightly jittered chunks are laid back to back
-function renderTrack(chunks: Chunk[], startMs: number, frames: number) {
-    const track = new Int16Array(frames);
-    let cursor = -Infinity;
-    let cursorFrame = 0;
-
-    for (const chunk of chunks) {
-        let offset = Math.abs(chunk.startMs - cursor) <= CONTIGUOUS_TOLERANCE_MS
-            ? cursorFrame
-            : msToFrames(chunk.startMs - startMs);
-
-        let source = chunk.pcm;
-        if (offset < 0) {
-            source = source.subarray(-offset);
-            offset = 0;
-        }
-        if (offset < frames && source.length) {
-            track.set(source.subarray(0, frames - offset), offset);
-        }
-
-        cursorFrame = offset + source.length;
-        cursor = chunkEnd(chunk);
-    }
-
-    return track;
+export function setViewerPlayback(_: IpcMainInvokeEvent, playing: boolean) {
+    const last = live.viewerPlayback[live.viewerPlayback.length - 1];
+    const open = last != null && last.end == null;
+    if (playing && !open) live.viewerPlayback.push({ start: Date.now(), end: null });
+    else if (!playing && open) last.end = Date.now();
 }
-
-function mix(loopback: Int16Array, mic: Int16Array | null, micGain: number) {
-    if (!mic || micGain === 0) return loopback;
-
-    const out = new Int16Array(loopback.length);
-    for (let i = 0; i < out.length; i++) {
-        const value = loopback[i] + mic[i] * micGain;
-        out[i] = value > 32767 ? 32767 : value < -32768 ? -32768 : value;
-    }
-    return out;
-}
-
-function silenceBounds(pcm: Int16Array): [number, number] | null {
-    let first = 0;
-    while (first < pcm.length && Math.abs(pcm[first]) < SILENCE_THRESHOLD) first++;
-    if (first === pcm.length) return null;
-
-    let last = pcm.length - 1;
-    while (last > first && Math.abs(pcm[last]) < SILENCE_THRESHOLD) last--;
-
-    const padding = msToFrames(SILENCE_PADDING_MS);
-    return [Math.max(0, first - padding), Math.min(pcm.length, last + 1 + padding)];
-}
-
-function encodeWav(pcm: Int16Array) {
-    const dataSize = pcm.length * 2;
-    const header = Buffer.alloc(WAV_HEADER_SIZE);
-    header.write("RIFF", 0);
-    header.writeUInt32LE(36 + dataSize, 4);
-    header.write("WAVE", 8);
-    header.write("fmt ", 12);
-    header.writeUInt32LE(16, 16);
-    header.writeUInt16LE(1, 20);
-    header.writeUInt16LE(1, 22);
-    header.writeUInt32LE(SAMPLE_RATE, 24);
-    header.writeUInt32LE(SAMPLE_RATE * 2, 28);
-    header.writeUInt16LE(2, 32);
-    header.writeUInt16LE(16, 34);
-    header.write("data", 36);
-    header.writeUInt32LE(dataSize, 40);
-    return Buffer.concat([header, Buffer.from(pcm.buffer, pcm.byteOffset, dataSize)]);
-}
-
-function formatDate(date: Date) {
-    const pad = (n: number) => String(n).padStart(2, "0");
-    return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}-${pad(date.getMinutes())}-${pad(date.getSeconds())}`;
-}
-
-const sanitize = (name: string) => name.replace(/[<>:"/\\|?*\x00-\x1f]/g, "").replace(/\s+/g, " ").trim().slice(0, 120) || "Voice";
 
 export function getDefaultFolder(_?: IpcMainInvokeEvent) {
     return join(app.getPath("documents"), "Voice Replays");
 }
 
 const replayFolder = () => config.saveFolder || getDefaultFolder();
-const dataFolder = () => join(replayFolder(), DATA_FOLDER);
-
-function replayPaths(id: string) {
-    // Ids come from the renderer, so never let them point outside the replay folder
-    if (!id || basename(id) !== id || id.startsWith(".")) throw new Error("Invalid replay id");
-    const data = join(dataFolder(), id);
-    return { wav: join(replayFolder(), `${id}.wav`), data, meta: join(data, "meta.json"), you: join(data, "you.wav") };
-}
-
-function buildMetaEvents(audioStart: number, audioEnd: number) {
-    const stateAtStart = new Map(baseline);
-    for (const event of events) {
-        if (event.t > audioStart) break;
-        stateAtStart.set(eventKey(event), event);
-    }
-
-    const initial = [...stateAtStart.values()]
-        .filter(e => e.type === "voice" ? e.inChannel : e.on)
-        .map(e => ({ ...e, t: 0 }));
-
-    const during = events
-        .filter(e => e.t > audioStart && e.t <= audioEnd)
-        .map(e => ({ ...e, t: Math.round(e.t - audioStart) }));
-
-    return [...initial, ...during];
-}
 
 async function saveReplay(seconds?: number): Promise<SaveResult> {
     const id = ++saveCounter;
-
     try {
         if (capturing) poll();
-
-        if (!sessionStart) return { id, ok: false, error: "Nothing has been recorded yet. Join a voice channel first." };
-
-        // Works in short sessions too: saves whatever is buffered instead of waiting for the full duration to pass
-        const endMs = capturing ? Date.now() : sessionEnd;
-        const wantedSeconds = Math.min(seconds ?? config.maxSeconds, config.maxSeconds);
-        const startMs = Math.max(endMs - wantedSeconds * 1000, sessionStart);
-        const frames = msToFrames(endMs - startMs);
-
-        if (frames < SAMPLE_RATE / 2) return { id, ok: false, error: "Less than half a second is buffered." };
-
-        const inRange = (chunk: Chunk) => chunkEnd(chunk) > startMs && chunk.startMs < endMs;
-        const loopback = renderTrack(loopbackChunks.filter(inRange), startMs, frames);
-        const blankedRanges = viewerRanges(startMs, endMs);
-        for (const range of blankedRanges) loopback.fill(0, msToFrames(range.start - startMs), msToFrames(range.end - startMs));
-        const micSource = micChunks.filter(inRange);
-        const mic = micSource.length ? renderTrack(micSource, startMs, frames) : null;
-        const micGain = config.micVolume / 100;
-        const mixed = mix(loopback, mic, micGain);
-
-        let [from, to] = [0, mixed.length];
-        if (config.trimSilence) {
-            const bounds = silenceBounds(mixed);
-            if (!bounds) return { id, ok: false, error: `The last ${Math.round(framesToMs(frames) / 1000)} seconds were completely silent.` };
-            [from, to] = bounds;
-        }
-
-        const audioStart = startMs + framesToMs(from);
-        const audioEnd = startMs + framesToMs(to);
-        const label = config.guildName ? `${config.guildName} - ${config.channelName}` : config.channelName;
-        const baseName = sanitize(`${label} - ${formatDate(new Date(endMs))}`);
-
-        await mkdir(dataFolder(), { recursive: true });
-        let replayId = baseName;
-        for (let n = 2; existsSync(replayPaths(replayId).wav) || existsSync(replayPaths(replayId).data); n++) replayId = `${baseName} (${n})`;
-        const paths = replayPaths(replayId);
-
-        const metaEvents = buildMetaEvents(audioStart, audioEnd);
-        const userIds = new Set(metaEvents.map(e => e.userId));
-        if (mic) userIds.add(config.selfId);
-
-        const meta: ReplayMeta = {
-            version: 1,
-            id: replayId,
-            guildName: config.guildName,
-            channelName: config.channelName,
-            createdAt: endMs,
-            startedAt: Math.round(audioStart),
-            durationMs: Math.round(audioEnd - audioStart),
-            hasYou: mic != null,
-            micGain,
-            selfId: config.selfId,
-            participants: [...userIds].map(userId => participants.get(userId) ?? { id: userId, name: "Unknown user", username: userId, avatar: null }),
-            events: metaEvents,
-            blanked: blankedRanges
-                .map(r => ({ start: Math.max(0, Math.round(r.start - audioStart)), end: Math.min(Math.round(audioEnd - audioStart), Math.round(r.end - audioStart)) }))
-                .filter(r => r.end > r.start)
-        };
-
-        await writeFile(paths.wav, encodeWav(mixed.subarray(from, to)), { flag: "wx" });
-        await mkdir(paths.data, { recursive: true });
-        if (mic) await writeFile(paths.you, encodeWav(mic.subarray(from, to)));
-        await writeFile(paths.meta, JSON.stringify(meta));
-
-        return { id, ok: true, replayId, path: paths.wav, seconds: Math.round(framesToMs(to - from) / 1000) };
+        const result = await saveState(live, {
+            config,
+            folder: replayFolder(),
+            participants,
+            endMs: capturing ? Date.now() : lastRecordedEnd(live),
+            seconds
+        });
+        return { id, ...result };
     } catch (e) {
         return { id, ok: false, error: e instanceof Error ? e.message : String(e) };
     }
@@ -420,26 +227,64 @@ async function saveFromHotkey() {
     notification.show();
 }
 
+export async function checkRecovery(_: IpcMainInvokeEvent) {
+    recovery = await findRecovery();
+    return recovery?.info ?? null;
+}
+
+export async function saveRecovery(_: IpcMainInvokeEvent) {
+    const id = ++saveCounter;
+    if (!recovery) return lastSave = { id, ok: false, error: "There is no recovered audio to save." };
+
+    try {
+        const loaded = await loadRecovery(recovery.dir);
+        const result = await saveState(loaded.state, {
+            // Keep the length that was set when the audio was recorded, but use the current folder and silence setting
+            config: { ...loaded.config, saveFolder: config.saveFolder, trimSilence: config.trimSilence },
+            folder: replayFolder(),
+            participants: loaded.participants,
+            endMs: loaded.endMs,
+            recovered: true
+        });
+        if (result.ok) {
+            await deleteRecovery(recovery.dir);
+            recovery = null;
+        }
+        return lastSave = { id, ...result };
+    } catch (e) {
+        return lastSave = { id, ok: false, error: e instanceof Error ? e.message : String(e) };
+    }
+}
+
+export async function discardRecovery(_: IpcMainInvokeEvent) {
+    if (!recovery) return;
+    await deleteRecovery(recovery.dir);
+    recovery = null;
+}
+
 export async function listReplays(_: IpcMainInvokeEvent): Promise<ReplaySummary[]> {
+    const folder = replayFolder();
     let ids: string[];
     try {
-        ids = await readdir(dataFolder());
+        ids = await readdir(join(folder, DATA_FOLDER));
     } catch {
         return [];
     }
 
     const summaries = await Promise.all(ids.map(async id => {
         try {
-            const paths = replayPaths(id);
+            const paths = replayPaths(folder, id);
             if (!existsSync(paths.wav)) return null;
             const meta: ReplayMeta = JSON.parse(await readFile(paths.meta, "utf8"));
+            const rooms = meta.rooms?.length ? meta.rooms : [{ guildName: meta.guildName, channelName: meta.channelName }];
             return {
                 id,
-                guildName: meta.guildName,
-                channelName: meta.channelName,
+                title: rooms.map(r => r.channelName).join(" → "),
+                guildName: [...new Set(rooms.map(r => r.guildName).filter(Boolean))].join(", "),
                 createdAt: meta.createdAt,
                 durationMs: meta.durationMs,
-                participantCount: meta.participants.length
+                participantCount: meta.participants.length,
+                recovered: !!meta.recovered
             };
         } catch {
             return null;
@@ -450,7 +295,7 @@ export async function listReplays(_: IpcMainInvokeEvent): Promise<ReplaySummary[
 }
 
 export async function readReplay(_: IpcMainInvokeEvent, id: string) {
-    const paths = replayPaths(id);
+    const paths = replayPaths(replayFolder(), id);
     const meta: ReplayMeta = JSON.parse(await readFile(paths.meta, "utf8"));
     const mixWav = await readFile(paths.wav);
     const youWav = meta.hasYou && existsSync(paths.you) ? await readFile(paths.you) : null;
@@ -463,13 +308,13 @@ export async function readReplay(_: IpcMainInvokeEvent, id: string) {
 }
 
 export async function deleteReplay(_: IpcMainInvokeEvent, id: string) {
-    const paths = replayPaths(id);
+    const paths = replayPaths(replayFolder(), id);
     await rm(paths.wav, { force: true });
     await rm(paths.data, { recursive: true, force: true });
 }
 
 export function showReplay(_: IpcMainInvokeEvent, id: string) {
-    const { wav } = replayPaths(id);
+    const { wav } = replayPaths(replayFolder(), id);
     if (existsSync(wav)) shell.showItemInFolder(wav);
 }
 
@@ -495,14 +340,15 @@ export function setHotkey(_: IpcMainInvokeEvent, accelerator: string) {
 }
 
 export function getStatus(_: IpcMainInvokeEvent): ReplayStatus {
-    const end = capturing ? Date.now() : sessionEnd;
+    const end = capturing ? Date.now() : lastRecordedEnd(live);
     return {
         capturing,
         error: captureError,
-        bufferedSeconds: sessionStart ? Math.min((end - sessionStart) / 1000, config.maxSeconds) : 0,
+        bufferedSeconds: end ? bufferedMs(live, end, config.maxSeconds * 1000) / 1000 : 0,
         maxSeconds: config.maxSeconds,
         lastSave,
-        hotkeyError
+        hotkeyError,
+        recovery: recovery?.info ?? null
     };
 }
 
@@ -520,12 +366,10 @@ export async function openFolder(_: IpcMainInvokeEvent) {
     await shell.openPath(replayFolder());
 }
 
+// Only runs when the plugin is turned off, so nothing needs to be recovered afterwards
 export async function shutdown(_: IpcMainInvokeEvent) {
     setHotkey(_, "");
     await stop(_);
-    loopbackChunks = [];
-    micChunks = [];
-    events = [];
-    baseline.clear();
-    sessionStart = 0;
+    Object.assign(live, createBufferState());
+    await clearSpool();
 }
