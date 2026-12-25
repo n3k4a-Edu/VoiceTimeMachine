@@ -64,6 +64,33 @@ const settings = definePluginSettings({
         default: true,
         onChange: pushConfig
     },
+    autoSave: {
+        type: OptionType.SELECT,
+        description: "Save automatically while recording, in parts of this length. The rest of the call is saved when you leave voice",
+        options: [
+            { label: "Off (save by hand)", value: 0 },
+            { label: "Every 5 minutes", value: 5 },
+            { label: "Every 10 minutes", value: 10, default: true },
+            { label: "Every 15 minutes", value: 15 },
+            { label: "Every 30 minutes", value: 30 }
+        ],
+        onChange: pushConfig
+    },
+    autoDelete: {
+        type: OptionType.SELECT,
+        description: "Delete automatic saves after this long. Replays you save yourself are never deleted",
+        options: [
+            { label: "Never", value: 0 },
+            { label: "1 day", value: 1 },
+            { label: "3 days", value: 3 },
+            { label: "7 days", value: 7, default: true },
+            { label: "30 days", value: 30 }
+        ],
+        onChange: () => {
+            pushConfig();
+            Native.cleanupAutoSaves();
+        }
+    },
     hotkey: {
         type: OptionType.STRING,
         description: "Shortcut that saves a replay, even while Discord is in the background (e.g. Ctrl+Alt+Shift+R). Leave empty to disable",
@@ -92,6 +119,7 @@ let voiceChannelId: string | null = null;
 let status: ReplayStatus | null = null;
 let statusTimer: ReturnType<typeof setInterval> | null = null;
 let lastSeenSaveId = -1;
+let lastAutoError: string | null = null;
 const statusListeners = new Set<() => void>();
 
 function formatDuration(seconds: number) {
@@ -138,12 +166,14 @@ function getChannelNames() {
 }
 
 function pushConfig() {
-    const { duration, saveFolder, trimSilence, micVolume } = settings.store;
+    const { duration, saveFolder, trimSilence, micVolume, autoSave, autoDelete } = settings.store;
     Native.configure({
         maxSeconds: duration,
         saveFolder,
         trimSilence,
         micVolume,
+        autoSaveMinutes: autoSave,
+        autoDeleteDays: autoDelete,
         selfId: UserStore.getCurrentUser()?.id ?? "",
         ...getChannelNames()
     });
@@ -213,6 +243,11 @@ async function refreshStatus() {
         lastSeenSaveId = 0;
     }
 
+    // Automatic saves are silent, only a failure is worth interrupting for
+    const autoError = status.autoSave.lastError;
+    if (autoError && autoError !== lastAutoError) showToast({ text: `Voice Time Machine could not save automatically: ${autoError}`, variant: "critical", duration: 6000 });
+    lastAutoError = autoError;
+
     statusListeners.forEach(listener => listener());
 }
 
@@ -231,14 +266,19 @@ async function saveReplay(seconds?: number) {
     refreshStatus();
 }
 
-async function saveRecovered() {
-    announceSave(await Native.saveRecovery());
+async function saveRecovered(auto = false) {
+    announceSave(await Native.saveRecovery(auto));
     refreshStatus();
 }
 
 async function announceRecovery() {
+    pushConfig();
     const info = await Native.checkRecovery();
-    if (info) showToast({ text: `Discord closed while recording. ${formatDuration(info.seconds)} recovered, right click the replay button to save it`, variant: "default", duration: 8000 });
+    if (!info) return;
+
+    // With automatic saving on, nothing should depend on a click, so the leftover audio is saved right away
+    if (settings.store.autoSave) return saveRecovered(true);
+    showToast({ text: `Discord closed while recording. ${formatDuration(info.seconds)} recovered, right click the replay button to save it`, variant: "default", duration: 8000 });
 }
 
 function FolderSetting() {
@@ -301,8 +341,9 @@ function ReplayMenu() {
     // Longer clips than what is buffered would just save the same audio as "Save Replay"
     const shorterClips = DURATIONS.filter(seconds => seconds < buffered);
 
+    const autoMinutes = status?.autoSave.minutes ?? 0;
     const heading = status?.capturing
-        ? `Recording · ${formatClock(buffered)} buffered`
+        ? `Recording · ${formatClock(buffered)} buffered${autoMinutes ? ` · auto-saving every ${autoMinutes} min` : ""}`
         : buffered
             ? `Stopped · ${formatClock(buffered)} from the last call`
             : "Not recording";
@@ -315,7 +356,7 @@ function ReplayMenu() {
                         id="vc-vr-save-recovered"
                         label="Save Recovered Audio"
                         leadingAccessory={{ type: "icon", icon: SaveIcon }}
-                        action={saveRecovered}
+                        action={() => saveRecovered()}
                     />
                     <Menu.MenuItem
                         id="vc-vr-discard-recovered"
@@ -432,7 +473,7 @@ const plugin = definePlugin({
         applyHotkey();
         syncCapture();
         statusTimer = setInterval(refreshStatus, 1000);
-        announceRecovery();
+        announceRecovery().then(() => Native.cleanupAutoSaves());
     },
 
     stop() {
