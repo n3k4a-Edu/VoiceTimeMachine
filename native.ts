@@ -15,6 +15,7 @@ import { basename, join } from "path";
 import { bufferedMs, Chunk, createBufferState, DATA_FOLDER, dayFolder, lastRecordedEnd, recordedMsBetween, replayPaths, saveState, trimState, WAV_HEADER_SIZE } from "./buffer";
 import { clearSpool, deleteRecovery, findRecovery, flushSpool, loadRecovery, spoolChunk, spoolEvents } from "./spool";
 import type { Participant, RecoveryInfo, ReplayConfig, ReplayEvent, ReplayMeta, ReplayStatus, ReplaySummary, Room, SaveResult } from "./types";
+import { findUpdate, pullAndBuild, RELEASES_URL } from "./updater";
 
 const POLL_INTERVAL_MS = 250;
 const SPOOL_INTERVAL_MS = 10_000;
@@ -556,6 +557,19 @@ export async function chooseFolder(_: IpcMainInvokeEvent) {
     });
     return result.canceled ? null : result.filePaths[0];
 }
+
+export const checkUpdate = (_: IpcMainInvokeEvent) => findUpdate().catch(() => null);
+
+export async function installUpdate(_: IpcMainInvokeEvent) {
+    try {
+        await pullAndBuild();
+        return { ok: true };
+    } catch (e) {
+        return { ok: false, error: e instanceof Error ? e.message : String(e) };
+    }
+}
+
+export const openReleases = (_: IpcMainInvokeEvent) => shell.openExternal(RELEASES_URL);
 
 export async function openFolder(_: IpcMainInvokeEvent) {
     await mkdir(replayFolder(), { recursive: true });

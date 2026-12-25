@@ -10,6 +10,7 @@ import ErrorBoundary from "@components/ErrorBoundary";
 import { Paragraph } from "@components/Paragraph";
 import { openPluginModal } from "@components/settings";
 import { Logger } from "@utils/Logger";
+import { relaunch } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 import { findComponentByCodeLazy } from "@webpack";
 import { ChannelStore, ContextMenuApi, GuildStore, IconUtils, Menu, SelectedChannelStore, showToast, useEffect, UserStore, useState } from "@webpack/common";
@@ -22,7 +23,7 @@ import { Native } from "./ipc";
 import { startMediaWatch, stopMediaWatch } from "./media";
 import { startMic, stopMic } from "./mic";
 import managedStyle from "./style.css?managed";
-import type { ReplayStatus, SaveResult } from "./types";
+import type { ReplayStatus, SaveResult, UpdateInfo } from "./types";
 import { openReplayViewer } from "./viewer";
 
 const PanelButton = findComponentByCodeLazy(".GREEN,positionKeyStemOverride:");
@@ -104,6 +105,11 @@ const settings = definePluginSettings({
         description: "Show the replay button next to mute and deafen. Right click it for more options",
         default: true
     },
+    checkUpdates: {
+        type: OptionType.BOOLEAN,
+        description: "Look for a new version of this plugin on GitHub when Discord starts",
+        default: true
+    },
     saveFolder: {
         type: OptionType.STRING,
         description: "Folder replays are saved to",
@@ -122,6 +128,8 @@ let status: ReplayStatus | null = null;
 let statusTimer: ReturnType<typeof setInterval> | null = null;
 let lastSeenSaveId = -1;
 let lastAutoError: string | null = null;
+let update: UpdateInfo | null = null;
+let updateState: "available" | "installing" | "installed" = "available";
 const statusListeners = new Set<() => void>();
 
 function formatDuration(seconds: number) {
@@ -283,6 +291,25 @@ async function announceRecovery() {
     showToast({ text: `Discord closed while recording. ${formatDuration(info.seconds)} recovered, right click the replay button to save it`, variant: "default", duration: 8000 });
 }
 
+async function checkUpdate() {
+    if (!settings.store.checkUpdates || updateState !== "available") return;
+    update = await Native.checkUpdate();
+    if (update) showToast({ text: `Voice Time Machine ${update.version} is out. Right click the replay button to update`, variant: "default", duration: 6000 });
+}
+
+async function installUpdate() {
+    if (updateState === "installed") return relaunch();
+    if (updateState === "installing") return;
+    if (!update?.canInstall) return Native.openReleases();
+
+    updateState = "installing";
+    showToast({ text: "Updating Voice Time Machine...", variant: "default" });
+    const { ok, error } = await Native.installUpdate();
+    updateState = ok ? "installed" : "available";
+    if (ok) showToast({ text: "Voice Time Machine is updated. Restart Discord to use the new version", variant: "success", duration: 6000 });
+    else showToast({ text: `Voice Time Machine could not update: ${error}`, variant: "critical", duration: 8000 });
+}
+
 function FolderSetting() {
     const { saveFolder } = settings.use(["saveFolder"]);
     const [defaultFolder, setDefaultFolder] = useState("");
@@ -343,15 +370,23 @@ function ReplayMenu() {
     // Longer clips than what is buffered would just save the same audio as "Save Replay"
     const shorterClips = DURATIONS.filter(seconds => seconds < buffered);
 
-    const autoMinutes = status?.autoSave.minutes ?? 0;
     const heading = status?.capturing
-        ? `Recording · ${formatClock(buffered)} buffered${autoMinutes ? ` · auto-saving every ${autoMinutes} min` : ""}`
+        ? `Recording · ${formatClock(buffered)} buffered${status.autoSave.minutes ? " · auto-save on" : ""}`
         : buffered
             ? `Stopped · ${formatClock(buffered)} from the last call`
             : "Not recording";
 
     return (
         <Menu.Menu navId="vc-voice-time-machine" onClose={ContextMenuApi.closeContextMenu} aria-label="Voice Time Machine">
+            {update && (
+                <Menu.MenuItem
+                    id="vc-vr-update"
+                    label={updateState === "installed" ? "Restart Discord to Finish Updating" : updateState === "installing" ? "Updating..." : `Update to ${update.version}`}
+                    color="brand"
+                    disabled={updateState === "installing"}
+                    action={installUpdate}
+                />
+            )}
             {status?.recovery && (
                 <Menu.MenuGroup label={`Recovered · ${formatClock(status.recovery.seconds)} from before Discord closed`}>
                     <Menu.MenuItem
@@ -520,6 +555,7 @@ const plugin = definePlugin({
         syncCapture();
         statusTimer = setInterval(refreshStatus, 1000);
         announceRecovery().then(() => Native.cleanupAutoSaves());
+        checkUpdate();
     },
 
     stop() {

@@ -157,6 +157,12 @@ export interface SaveResult {
     error?: string;
 }
 
+export interface UpdateInfo {
+    version: string;
+    // False when the plugin's folder is not a git clone, so the new version has to be downloaded by hand
+    canInstall: boolean;
+}
+
 export interface RecoveryInfo {
     seconds: number;
     label: string;
