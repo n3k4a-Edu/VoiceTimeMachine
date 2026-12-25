@@ -267,7 +267,7 @@ function SeekBar({ engine, ms, durationMs }: { engine: Engine; ms: number; durat
 
 function Player({ data, onDeleted }: { data: LoadedReplay; onDeleted(): void; }) {
     const { meta } = data;
-    const durationMs = meta.durationMs;
+    const { durationMs } = meta;
     const lanes = useMemo(() => buildLanes(meta), [meta]);
     const engine = useMemo(() => createEngine(data), [data]);
     const rootRef = useRef<HTMLDivElement>(null);

@@ -263,6 +263,8 @@ function ReplayMenu() {
     const maxSeconds = status?.maxSeconds ?? settings.store.duration;
     const buffered = Math.min(status?.bufferedSeconds ?? 0, maxSeconds);
     const lastReplayId = status?.lastSave?.ok ? status.lastSave.replayId : undefined;
+    // Longer clips than what is buffered would just save the same audio as "Save Replay"
+    const shorterClips = DURATIONS.filter(seconds => seconds < buffered);
 
     const heading = status?.capturing
         ? `Recording · ${formatClock(buffered)} buffered`
@@ -276,12 +278,12 @@ function ReplayMenu() {
                 <Menu.MenuItem
                     id="vc-vr-save"
                     label={buffered ? `Save Replay (${formatClock(buffered)})` : "Save Replay"}
-                    icon={SaveIcon}
+                    leadingAccessory={{ type: "icon", icon: SaveIcon }}
                     disabled={!buffered}
                     action={() => saveReplay()}
                 />
-                <Menu.MenuItem id="vc-vr-save-short" label="Save Shorter Clip" icon={ClockIcon} disabled={!buffered}>
-                    {DURATIONS.filter(seconds => seconds < maxSeconds).map(seconds => (
+                <Menu.MenuItem id="vc-vr-save-short" label="Save Shorter Clip" leadingAccessory={{ type: "icon", icon: ClockIcon }} disabled={!shorterClips.length}>
+                    {shorterClips.map(seconds => (
                         <Menu.MenuItem
                             key={seconds}
                             id={`vc-vr-save-${seconds}`}
@@ -290,14 +292,14 @@ function ReplayMenu() {
                         />
                     ))}
                 </Menu.MenuItem>
-                <Menu.MenuItem id="vc-vr-viewer" label="Open Replay Viewer" icon={ReplayIcon} action={() => openReplayViewer()} />
+                <Menu.MenuItem id="vc-vr-viewer" label="Open Replay Viewer" leadingAccessory={{ type: "icon", icon: ReplayIcon }} action={() => openReplayViewer()} />
             </Menu.MenuGroup>
             <Menu.MenuGroup>
                 {lastReplayId && (
-                    <Menu.MenuItem id="vc-vr-last" label="View Last Replay" icon={FileIcon} action={() => openReplayViewer(lastReplayId)} />
+                    <Menu.MenuItem id="vc-vr-last" label="View Last Replay" leadingAccessory={{ type: "icon", icon: FileIcon }} action={() => openReplayViewer(lastReplayId)} />
                 )}
-                <Menu.MenuItem id="vc-vr-folder" label="Open Replays Folder" icon={FolderIcon} action={() => Native.openFolder()} />
-                <Menu.MenuItem id="vc-vr-settings" label="Voice Time Machine Settings" icon={SettingsIcon} action={() => openPluginModal(plugin)} />
+                <Menu.MenuItem id="vc-vr-folder" label="Open Replays Folder" leadingAccessory={{ type: "icon", icon: FolderIcon }} action={() => Native.openFolder()} />
+                <Menu.MenuItem id="vc-vr-settings" label="Voice Time Machine Settings" leadingAccessory={{ type: "icon", icon: SettingsIcon }} action={() => openPluginModal(plugin)} />
             </Menu.MenuGroup>
         </Menu.Menu>
     );
