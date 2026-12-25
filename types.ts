@@ -20,6 +20,8 @@ export type ReplayEvent =
     | { t: number; type: "screen-audio"; userId: string; on: boolean; }
     // You watching the person's screen share
     | { t: number; type: "watching"; userId: string; on: boolean; }
+    // A soundboard sound the person played. The original file can be fetched by soundId
+    | { t: number; type: "soundboard"; userId: string; soundId: string; name: string; emoji: string | null; emojiId: string | null; volume: number; }
     | ({ t: number; type: "voice"; userId: string; } & VoiceFlags);
 
 export interface Participant {

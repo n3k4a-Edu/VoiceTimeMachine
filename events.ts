@@ -4,13 +4,27 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
+import { findStoreLazy } from "@webpack";
 import { ChannelStore, GuildMemberStore, UserStore, VoiceStateStore } from "@webpack/common";
 
 import type { Participant, ReplayEvent, VoiceFlags } from "./types";
 
 const FLUSH_INTERVAL_MS = 500;
-// Speaking flags: 1 = voice, 2 = soundshare, 4 = priority speaker
+// Speaking flags: 1 = voice, 2 = soundshare (screen share audio), 4 = priority speaker
 const SPEAKING_VOICE = 1;
+const SPEAKING_SOUNDSHARE = 2;
+
+interface ActiveStream {
+    streamType: string;
+    guildId: string | null;
+    channelId: string;
+    ownerId: string;
+}
+
+const ApplicationStreamingStore = findStoreLazy("ApplicationStreamingStore") as {
+    getAllActiveStreamsForChannel(channelId: string): ActiveStream[];
+    getViewerIds(streamKey: string): string[];
+};
 
 interface Sinks {
     pushEvents(events: ReplayEvent[]): Promise<unknown>;
@@ -35,6 +49,8 @@ let queue: ReplayEvent[] = [];
 let flushTimer: ReturnType<typeof setInterval> | null = null;
 const lastVoice = new Map<string, VoiceFlags>();
 const speaking = new Map<string, boolean>();
+const screenAudio = new Map<string, boolean>();
+const watching = new Map<string, boolean>();
 const knownParticipants = new Set<string>();
 
 function flush() {
@@ -92,11 +108,21 @@ function ensureParticipant(userId: string) {
     resolveParticipant(userId, guildId);
 }
 
-function recordSpeaking(userId: string, on: boolean) {
-    if ((speaking.get(userId) ?? false) === on) return;
-    speaking.set(userId, on);
-    queue.push({ t: Date.now(), type: "speaking", userId, on });
+function recordToggle(state: Map<string, boolean>, type: "speaking" | "screen-audio" | "watching", userId: string, on: boolean) {
+    if ((state.get(userId) ?? false) === on) return;
+    state.set(userId, on);
+    queue.push({ t: Date.now(), type, userId, on });
 }
+
+const recordSpeaking = (userId: string, on: boolean) => recordToggle(speaking, "speaking", userId, on);
+
+// Everything tied to a person's screen share ends when they stop sharing or leave
+function endScreenShare(userId: string) {
+    recordToggle(screenAudio, "screen-audio", userId, false);
+    recordToggle(watching, "watching", userId, false);
+}
+
+const streamKeyOf = (s: ActiveStream) => s.streamType === "guild" ? `guild:${s.guildId}:${s.channelId}:${s.ownerId}` : `call:${s.channelId}:${s.ownerId}`;
 
 function recordVoice(userId: string, flags: VoiceFlags) {
     const previous = lastVoice.get(userId);
@@ -106,6 +132,7 @@ function recordVoice(userId: string, flags: VoiceFlags) {
     queue.push({ t: Date.now(), type: "voice", userId, ...flags });
     ensureParticipant(userId);
     if (!flags.inChannel) recordSpeaking(userId, false);
+    if (!flags.inChannel || !flags.stream) endScreenShare(userId);
 }
 
 export function startEvents(newSinks: Sinks) {
@@ -121,6 +148,8 @@ export function stopEvents() {
     channelId = null;
     lastVoice.clear();
     speaking.clear();
+    screenAudio.clear();
+    watching.clear();
     knownParticipants.clear();
 }
 
@@ -136,6 +165,8 @@ export function setEventChannel(id: string | null, freshSession: boolean) {
     guildId = id ? ChannelStore.getChannel(id)?.guild_id ?? null : null;
     lastVoice.clear();
     speaking.clear();
+    screenAudio.clear();
+    watching.clear();
     // Names and avatars can differ per server
     knownParticipants.clear();
     if (!id) return;
@@ -143,6 +174,14 @@ export function setEventChannel(id: string | null, freshSession: boolean) {
     for (const state of Object.values(VoiceStateStore.getVoiceStatesForChannel(id) ?? {}) as VoiceStateLike[]) {
         recordVoice(state.userId, flagsOf(state, true));
     }
+
+    // Streams you were already watching before capture started
+    try {
+        const me = UserStore.getCurrentUser()?.id;
+        for (const stream of ApplicationStreamingStore.getAllActiveStreamsForChannel(id) ?? []) {
+            if (me && ApplicationStreamingStore.getViewerIds(streamKeyOf(stream)).includes(me)) recordToggle(watching, "watching", stream.ownerId, true);
+        }
+    } catch { }
 }
 
 export function onVoiceStateUpdates(voiceStates: VoiceStateLike[]) {
@@ -159,6 +198,47 @@ export function onVoiceStateUpdates(voiceStates: VoiceStateLike[]) {
 }
 
 export function onSpeaking(userId: string, speakingFlags: number, context: string) {
-    if (!channelId || context !== "default" || !lastVoice.get(userId)?.inChannel) return;
-    recordSpeaking(userId, (speakingFlags & SPEAKING_VOICE) !== 0);
+    if (!channelId || !lastVoice.get(userId)?.inChannel) return;
+
+    // Screen share audio arrives on the stream connection, or flagged as soundshare on the voice connection
+    const isStream = context !== "default";
+    const screenOn = isStream ? speakingFlags !== 0 : (speakingFlags & SPEAKING_SOUNDSHARE) !== 0;
+    if (isStream || screenOn || screenAudio.get(userId)) recordToggle(screenAudio, "screen-audio", userId, screenOn);
+
+    if (!isStream) recordSpeaking(userId, (speakingFlags & SPEAKING_VOICE) !== 0);
+}
+
+export interface SoundboardEffect {
+    channelId: string;
+    userId: string;
+    soundId?: string;
+    soundName?: string;
+    soundVolume?: number;
+    emoji?: { id?: string | null; name?: string | null; } | null;
+}
+
+export function onSoundboard({ channelId: effectChannel, userId, soundId, soundName, soundVolume, emoji }: SoundboardEffect) {
+    if (!channelId || effectChannel !== channelId || !soundId) return;
+    ensureParticipant(userId);
+    queue.push({
+        t: Date.now(),
+        type: "soundboard",
+        userId,
+        soundId: String(soundId),
+        name: soundName || "Sound",
+        emoji: emoji?.name ?? null,
+        emojiId: emoji?.id ?? null,
+        volume: soundVolume ?? 1
+    });
+}
+
+// STREAM_WATCH, STREAM_CLOSE and STREAM_DELETE carry keys like "guild:<guild>:<channel>:<owner>"
+export function onStreamWatch(streamKey: string | undefined, on: boolean) {
+    if (!channelId || !streamKey) return;
+    const parts = streamKey.split(":");
+    if (parts[parts.length - 2] !== channelId) return;
+
+    const ownerId = parts[parts.length - 1];
+    recordToggle(watching, "watching", ownerId, on);
+    if (!on) recordToggle(screenAudio, "screen-audio", ownerId, false);
 }

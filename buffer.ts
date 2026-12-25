@@ -297,7 +297,8 @@ export async function saveState(state: BufferState, { config, folder, participan
         stateAtStart.set(eventKey(event), event);
     }
     const metaEvents: ReplayEvent[] = [
-        ...[...stateAtStart.values()].filter(e => e.type === "voice" ? e.inChannel : e.on).map(e => ({ ...e, t: 0 })),
+        ...[...stateAtStart.values()]// A soundboard play is a moment, not a state, so it never carries over to the start of a replay
+        .filter(e => e.type === "voice" ? e.inChannel : "on" in e && e.on).map(e => ({ ...e, t: 0 })),
         ...state.events.filter(e => e.t > first && e.t <= last).map(e => ({ ...e, t: place(e.t) }))
     ];
 
