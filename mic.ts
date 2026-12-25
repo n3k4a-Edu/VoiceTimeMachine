@@ -26,6 +26,7 @@ let context: AudioContext | null = null;
 let nodes: AudioNode[] = [];
 let sendTimer: ReturnType<typeof setInterval> | null = null;
 let flushPending: (() => void) | null = null;
+let generation = 0;
 
 function isTransmitting() {
     try {
@@ -61,10 +62,12 @@ function toPcm16(input: Float32Array) {
 
 export async function startMic(pushMic: PushMic) {
     if (stream) return;
+    const startGeneration = ++generation;
 
+    let newStream: MediaStream;
     try {
         const deviceId = await findInputDevice();
-        stream = await navigator.mediaDevices.getUserMedia({
+        newStream = await navigator.mediaDevices.getUserMedia({
             audio: {
                 deviceId: deviceId ? { exact: deviceId } : undefined,
                 echoCancellation: true,
@@ -75,10 +78,16 @@ export async function startMic(pushMic: PushMic) {
         });
     } catch (e) {
         logger.error("Could not open the microphone", e);
-        stream = null;
         return;
     }
 
+    // stopMic ran while the mic was opening
+    if (startGeneration !== generation) {
+        newStream.getTracks().forEach(t => t.stop());
+        return;
+    }
+
+    stream = newStream;
     context = new AudioContext({ sampleRate: SAMPLE_RATE });
     const source = context.createMediaStreamSource(stream);
     // ScriptProcessor is deprecated but works without loading a worklet module, which Discord's CSP may block
@@ -141,6 +150,7 @@ export async function startMic(pushMic: PushMic) {
 }
 
 export function stopMic() {
+    generation++;
     if (sendTimer) clearInterval(sendTimer);
     sendTimer = null;
     flushPending?.();
