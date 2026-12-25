@@ -27,9 +27,17 @@ const OVERHEAD = 0.03;
 const GAIN_BLOCK = 480;
 const FEED_ITEMS = 8;
 const FEED_BOTTOM = 590;
-const MAX_TILES = 16;
-const AUDIENCE_STRIP = 84;
+// Most people the video draws at once; everyone past this is a "+N"
+const MAX_VISIBLE = 200;
+// Below this tile height names stop being readable, so a crowd switches to small pictures
+const MIN_TILE_H = 70;
+const MIN_FACE = 24;
+const AUDIENCE_FACE = 30;
+const AUDIENCE_STEP = 35;
+const AUDIENCE_MAX_ROWS = 8;
+const AUDIENCE_PER_ROW = Math.floor((880 - 28 + AUDIENCE_STEP - AUDIENCE_FACE) / AUDIENCE_STEP);
 const FONT = "\"gg sans\", \"Noto Sans\", \"Helvetica Neue\", Arial, sans-serif";
+const EMOJI_FONT = `"Segoe UI Emoji", "Noto Color Emoji", ${FONT}`;
 
 const COLORS = {
     background: "#111214",
@@ -151,11 +159,22 @@ function drawPicture(ctx: CanvasRenderingContext2D, image: ImageBitmap | null, f
     ctx.restore();
 }
 
-function gridColumns(count: number) {
-    if (count <= 1) return 1;
-    if (count <= 4) return 2;
-    if (count <= 9) return 3;
-    return 4;
+interface Box {
+    x: number;
+    y: number;
+    w: number;
+    h: number;
+}
+
+// Picks the column count that gives the biggest cells of the given width:height shape
+function fitGrid(count: number, box: Box, gap: number, aspect: number) {
+    let best = { columns: 1, rows: 1, h: 0 };
+    for (let columns = 1; columns <= Math.max(1, count); columns++) {
+        const rows = Math.ceil(count / columns);
+        const h = Math.min((box.w - gap * (columns - 1)) / columns / aspect, (box.h - gap * (rows - 1)) / rows);
+        if (h > best.h) best = { columns, rows, h };
+    }
+    return best;
 }
 
 // Collects every moment the picture changes, snapped to FRAME_STEP_MS and limited to the exported range
@@ -257,6 +276,22 @@ export async function exportVideo(options: ExportOptions): Promise<ExportResult>
     canvas.width = WIDTH;
     canvas.height = HEIGHT;
     const ctx = canvas.getContext("2d", { alpha: false })!;
+    const everListeners = lanes.filter(l => l.audience.length).length;
+
+    // Clipping a picture is slow and a crowd draws hundreds per frame, so each picture is drawn once per size
+    const pictures = new Map<string, HTMLCanvasElement>();
+    const drawFacePicture = (lane: Lane, x: number, y: number, size: number) => {
+        const px = Math.max(8, Math.round(size));
+        const key = `${lane.participant.id}:${px}`;
+        let picture = pictures.get(key);
+        if (!picture) {
+            picture = document.createElement("canvas");
+            picture.width = picture.height = px;
+            drawPicture(picture.getContext("2d")!, avatars.get(lane.participant.id) ?? null, names.get(lane.participant.id) ?? lane.participant.name, 0, 0, px, px / 2);
+            pictures.set(key, picture);
+        }
+        ctx.drawImage(picture, x, y, size, size);
+    };
 
     const draw = (t: number) => {
         const room = [...rooms].reverse().find(r => r.t <= t) ?? rooms[0];
@@ -299,41 +334,24 @@ export async function exportVideo(options: ExportOptions): Promise<ExportResult>
         ctx.font = `500 16px ${FONT}`;
         ctx.fillText(isStage ? `${speakers.length} on stage · ${listeners.length} listening` : `${present.length} in voice`, WIDTH - 40, 92);
 
-        // Speaker tiles; on a stage the bottom strip holds the audience
-        const area = { x: 40, y: 130, w: 880, h: isStage ? 450 - AUDIENCE_STRIP : 450 };
-
-        // When not everyone fits, whoever is making sound right now gets a tile first and the rest keep talk-time order.
-        // Like Discord, a screen share gets its own tile right after the person sharing it
-        const tileCount = (lane: Lane) => isInside(lane.streaming, t) ? 2 : 1;
-        const chosen = new Set<Lane>();
-        if (speakers.reduce((n, l) => n + tileCount(l), 0) <= MAX_TILES) {
-            speakers.forEach(l => chosen.add(l));
-        } else {
-            const busy = (l: Lane) => isInside(l.speaking, t) || isInside(l.screenAudio, t) || !!soundNow(l);
-            const ranked = [...speakers].sort((a, b) => Number(busy(b)) - Number(busy(a)) || Number(b.isSelf) - Number(a.isSelf));
-            let used = 0;
-            for (const lane of ranked) {
-                if (used + tileCount(lane) > MAX_TILES - 1) continue;
-                chosen.add(lane);
-                used += tileCount(lane);
-            }
-        }
-        const tiles = speakers.filter(l => chosen.has(l)).flatMap(lane => tileCount(lane) === 2 ? [{ lane, screen: false }, { lane, screen: true }] : [{ lane, screen: false }]);
-        const hidden = speakers.length - chosen.size;
-        if (!tiles.length) {
-            ctx.textAlign = "center";
-            ctx.fillStyle = COLORS.subtle;
-            ctx.font = `500 20px ${FONT}`;
-            ctx.fillText(isStage ? "Nobody is on stage" : "Nobody is in voice", area.x + area.w / 2, area.y + area.h / 2);
-        }
-        const slots = tiles.length + (hidden ? 1 : 0);
-        const columns = gridColumns(slots);
-        const rows = Math.ceil(slots / columns) || 1;
         const gap = 14;
-        const tileW = (area.w - gap * (columns - 1)) / columns;
-        const tileH = Math.min(tileW * 0.62, (area.h - gap * (rows - 1)) / rows);
-        const top = area.y + (area.h - (tileH * rows + gap * (rows - 1))) / 2;
-        const compact = tileH < 130;
+        const busy = (l: Lane) => isInside(l.speaking, t) || isInside(l.screenAudio, t) || !!soundNow(l);
+        // When not everyone fits, whoever is making sound right now goes first, then you, then talk-time order.
+        // The picked people keep their usual order so the picture doesn't reshuffle
+        const pick = (people: Lane[], count: number) => {
+            if (people.length <= count) return people;
+            const ranked = [...people].sort((a, b) => Number(busy(b)) - Number(busy(a)) || Number(b.isSelf) - Number(a.isSelf));
+            const chosen = new Set(ranked.slice(0, Math.max(0, count)));
+            return people.filter(l => chosen.has(l));
+        };
+        const tileCount = (lane: Lane) => isInside(lane.streaming, t) ? 2 : 1;
+        const nameOf = (lane: Lane) => names.get(lane.participant.id) ?? lane.participant.name;
+
+        // On a stage the audience rows are sized from everyone who was ever a listener, so the layout stays put
+        const speakerLimit = Math.min(speakers.length, MAX_VISIBLE);
+        const audienceRows = isStage ? Math.max(1, Math.min(AUDIENCE_MAX_ROWS, Math.ceil(Math.min(everListeners, MAX_VISIBLE - speakerLimit) / AUDIENCE_PER_ROW))) : 0;
+        const audienceH = isStage ? 46 + audienceRows * AUDIENCE_STEP : 0;
+        const area: Box = { x: 40, y: 130, w: 880, h: 450 - (isStage ? audienceH + 14 : 0) };
 
         const drawLive = (x: number, y: number) => {
             ctx.font = `800 13px ${FONT}`;
@@ -346,9 +364,9 @@ export async function exportVideo(options: ExportOptions): Promise<ExportResult>
             ctx.fillText("LIVE", x + 10 + liveWidth / 2, y + 26);
         };
 
-        const drawTileFrame = (x: number, y: number, glow: string | null, fill: string | CanvasGradient, idleBorder?: string) => {
+        const drawTileFrame = (x: number, y: number, w: number, h: number, glow: string | null, fill: string | CanvasGradient, idleBorder?: string) => {
             ctx.save();
-            roundRect(ctx, x, y, tileW, tileH, 16);
+            roundRect(ctx, x, y, w, h, 16);
             ctx.fillStyle = fill;
             if (glow) {
                 ctx.shadowColor = glow;
@@ -357,27 +375,28 @@ export async function exportVideo(options: ExportOptions): Promise<ExportResult>
             ctx.fill();
             ctx.restore();
             if (!glow && !idleBorder) return;
-            roundRect(ctx, x + 1.5, y + 1.5, tileW - 3, tileH - 3, 15);
+            roundRect(ctx, x + 1.5, y + 1.5, w - 3, h - 3, 15);
             ctx.strokeStyle = glow ?? idleBorder!;
             ctx.lineWidth = glow ? 3 : 1.5;
             ctx.stroke();
         };
 
         // Sound from a screen share is green like a voice, with a ring around the screen the way a talking avatar gets one
-        const drawScreenTile = (lane: Lane, x: number, y: number) => {
+        const drawScreenTile = (lane: Lane, x: number, y: number, w: number, h: number) => {
             const screenAudio = isInside(lane.screenAudio, t);
             const watching = isInside(lane.watched, t);
-            const name = names.get(lane.participant.id) ?? lane.participant.name;
+            const name = nameOf(lane);
+            const compact = h < 130;
 
-            const fill = ctx.createLinearGradient(x, y, x, y + tileH);
+            const fill = ctx.createLinearGradient(x, y, x, y + h);
             fill.addColorStop(0, screenAudio ? "rgba(35, 165, 90, 0.16)" : "rgba(155, 89, 242, 0.14)");
             fill.addColorStop(1, "rgba(0, 0, 0, 0.35)");
-            drawTileFrame(x, y, screenAudio ? COLORS.green : null, fill, "rgba(155, 89, 242, 0.3)");
+            drawTileFrame(x, y, w, h, screenAudio ? COLORS.green : null, fill, "rgba(155, 89, 242, 0.3)");
             drawLive(x, y);
 
-            const size = Math.min(tileH * (compact ? 0.4 : 0.36), 90);
-            const cx = x + tileW / 2;
-            const cy = y + tileH * (compact ? 0.4 : 0.36);
+            const size = Math.min(h * (compact ? 0.4 : 0.36), 90);
+            const cx = x + w / 2;
+            const cy = y + h * (compact ? 0.4 : 0.36);
             if (screenAudio) {
                 const pad = Math.max(6, size * 0.14);
                 roundRect(ctx, cx - size / 2 - pad, cy - size / 2 - pad, size + pad * 2, size + pad * 2, size * 0.22);
@@ -388,50 +407,46 @@ export async function exportVideo(options: ExportOptions): Promise<ExportResult>
                 ctx.stroke();
             }
             drawIcon(ctx, icons.screen, cx - size / 2, cy - size / 2, size, screenAudio ? COLORS.text : COLORS.subtle);
-            const avatarSize = size * 0.42;
-            drawPicture(ctx, avatars.get(lane.participant.id) ?? null, name, cx + size * 0.18, cy + size * 0.02, avatarSize, avatarSize / 2);
+            drawFacePicture(lane, cx + size * 0.18, cy + size * 0.02, size * 0.42);
 
             ctx.textAlign = "center";
             ctx.fillStyle = COLORS.text;
             ctx.font = `600 ${Math.round(Math.max(13, Math.min(19, size * 0.22)))}px ${FONT}`;
             const label = lane.isSelf ? "Your screen" : `${name}'s screen`;
             if (compact) {
-                ctx.fillText(fitText(ctx, label, tileW - 24), cx, y + tileH - 12);
+                ctx.fillText(fitText(ctx, label, w - 24), cx, y + h - 12);
                 return;
             }
-            ctx.fillText(fitText(ctx, label, tileW - 28), cx, cy + size / 2 + Math.max(26, size * 0.36));
+            ctx.fillText(fitText(ctx, label, w - 28), cx, cy + size / 2 + Math.max(26, size * 0.36));
 
             // Says plainly whether the screen's sound is in the recording, and if not, why
-            const pillY = Math.min(y + tileH - 36, cy + size / 2 + Math.max(38, size * 0.54));
-            const maxWidth = tileW - 24;
+            const pillY = Math.min(y + h - 36, cy + size / 2 + Math.max(38, size * 0.54));
+            const maxWidth = w - 24;
             if (screenAudio) drawPill(ctx, ["Screen audio"], cx, pillY, maxWidth, "#fff", COLORS.green, icons.voice);
             else if (lane.isSelf) drawPill(ctx, ["Your stream audio isn't recorded", "Not recorded"], cx, pillY, maxWidth, COLORS.subtle, "rgba(0, 0, 0, 0.4)");
             else if (watching) drawPill(ctx, ["Watching · no sound right now", "No sound"], cx, pillY, maxWidth, COLORS.muted, "rgba(0, 0, 0, 0.4)");
             else drawPill(ctx, ["Not watching · audio not recorded", "Not recorded"], cx, pillY, maxWidth, COLORS.subtle, "rgba(0, 0, 0, 0.4)");
         };
 
-        tiles.forEach(({ lane, screen }, i) => {
-            const x = area.x + (i % columns) * (tileW + gap);
-            const y = top + Math.floor(i / columns) * (tileH + gap);
-            if (screen) return drawScreenTile(lane, x, y);
-            const { id } = lane.participant;
+        const drawPersonTile = (lane: Lane, x: number, y: number, w: number, h: number) => {
             const talking = isInside(lane.speaking, t);
-            const name = (names.get(id) ?? lane.participant.name) + (lane.isSelf ? " (you)" : "");
+            const name = nameOf(lane) + (lane.isSelf ? " (you)" : "");
+            const compact = h < 130;
 
-            drawTileFrame(x, y, talking ? COLORS.green : null, COLORS.panel);
+            drawTileFrame(x, y, w, h, talking ? COLORS.green : null, COLORS.panel);
             if (isInside(lane.streaming, t)) drawLive(x, y);
             // The emoji of a soundboard sound stays on the tile while the sound plays
             const sound = soundNow(lane);
             if (sound) {
-                ctx.font = `${Math.round(Math.min(34, tileH * 0.2))}px "Segoe UI Emoji", "Noto Color Emoji", ${FONT}`;
+                ctx.font = `${Math.round(Math.min(34, h * 0.2))}px ${EMOJI_FONT}`;
                 ctx.textAlign = "right";
-                ctx.fillText(sound.emoji ?? "🔊", x + tileW - 10, y + tileH - 10);
+                ctx.fillText(sound.emoji ?? "🔊", x + w - 10, y + h - 10);
             }
 
-            const size = Math.min(tileH * 0.5, 120);
-            const cx = x + tileW / 2;
-            const cy = y + tileH * 0.42;
-            drawPicture(ctx, avatars.get(id) ?? null, name, cx - size / 2, cy - size / 2, size, size / 2);
+            const size = Math.min(h * 0.5, 120);
+            const cx = x + w / 2;
+            const cy = y + h * 0.42;
+            drawFacePicture(lane, cx - size / 2, cy - size / 2, size);
             if (talking) {
                 ctx.beginPath();
                 ctx.arc(cx, cy, size / 2 + 5, 0, Math.PI * 2);
@@ -443,85 +458,145 @@ export async function exportVideo(options: ExportOptions): Promise<ExportResult>
             ctx.textAlign = "center";
             ctx.fillStyle = COLORS.text;
             ctx.font = `600 ${Math.round(Math.max(13, Math.min(22, size * 0.2)))}px ${FONT}`;
-            ctx.fillText(fitText(ctx, name, tileW - 28), cx, Math.min(y + tileH - 10, cy + size / 2 + Math.max(22, size * 0.3)));
+            ctx.fillText(fitText(ctx, name, w - 28), cx, Math.min(y + h - 10, cy + size / 2 + Math.max(22, size * 0.3)));
 
             const deafened = isInside(lane.deafened, t);
-            const muted = isInside(lane.muted, t);
-            if (deafened || muted) {
+            if (deafened || isInside(lane.muted, t)) {
                 const badgeSize = compact ? 24 : 30;
-                const bx = x + tileW - badgeSize - 8;
-                const by = y + 8;
-                ctx.beginPath();
-                ctx.arc(bx + badgeSize / 2, by + badgeSize / 2, badgeSize / 2, 0, Math.PI * 2);
-                ctx.fillStyle = "rgba(0, 0, 0, 0.55)";
-                ctx.fill();
-                drawIcon(ctx, deafened ? icons.deafen : icons.micOff, bx + badgeSize * 0.2, by + badgeSize * 0.2, badgeSize * 0.6, COLORS.red);
+                drawBadge(x + w - badgeSize - 8, y + 8, badgeSize, deafened ? icons.deafen : icons.micOff, COLORS.red, "rgba(0, 0, 0, 0.55)");
             }
-        });
-        if (hidden) {
-            const i = tiles.length;
-            const x = area.x + (i % columns) * (tileW + gap);
-            const y = top + Math.floor(i / columns) * (tileH + gap);
-            drawTileFrame(x, y, null, COLORS.panel);
-            ctx.textAlign = "center";
-            ctx.fillStyle = COLORS.muted;
-            ctx.font = `700 ${compact ? 22 : 28}px ${FONT}`;
-            ctx.fillText(`+${hidden}`, x + tileW / 2, y + tileH / 2 + 4);
-            ctx.font = `500 13px ${FONT}`;
-            ctx.fillStyle = COLORS.subtle;
-            ctx.fillText(isStage ? "more on stage" : "more in voice", x + tileW / 2, y + tileH / 2 + 24);
-        }
+        };
 
-        // Stage audience: overlapping pictures and a count, since there can be hundreds
+        const drawBadge = (x: number, y: number, size: number, icon: Path2D, color: string, background: string) => {
+            ctx.beginPath();
+            ctx.arc(x + size / 2, y + size / 2, size / 2, 0, Math.PI * 2);
+            ctx.fillStyle = background;
+            ctx.fill();
+            drawIcon(ctx, icon, x + size * 0.2, y + size * 0.2, size * 0.6, color);
+        };
+
+        const drawMore = (x: number, y: number, size: number, count: number) => {
+            ctx.beginPath();
+            ctx.arc(x + size / 2, y + size / 2, size / 2, 0, Math.PI * 2);
+            ctx.fillStyle = "#4e5058";
+            ctx.fill();
+            ctx.textAlign = "center";
+            ctx.fillStyle = COLORS.text;
+            ctx.font = `700 ${Math.round(Math.max(9, Math.min(20, size * (count > 99 ? 0.28 : 0.34))))}px ${FONT}`;
+            ctx.fillText(`+${count}`, x + size / 2, y + size / 2 + size * 0.11);
+        };
+
+        // A small round picture for crowds: green ring while talking, badges for mute, screen share and soundboard
+        const drawFace = (lane: Lane, x: number, y: number, size: number) => {
+            const talking = isInside(lane.speaking, t);
+            const screenAudio = isInside(lane.screenAudio, t);
+            const ring = Math.max(2, size * 0.08);
+            drawFacePicture(lane, x + ring, y + ring, size - ring * 2);
+            if (talking || screenAudio) {
+                ctx.beginPath();
+                ctx.arc(x + size / 2, y + size / 2, size / 2 - ring / 2, 0, Math.PI * 2);
+                ctx.strokeStyle = COLORS.green;
+                ctx.lineWidth = ring;
+                ctx.stroke();
+            }
+            const badge = Math.max(12, size * 0.4);
+            const deafened = isInside(lane.deafened, t);
+            if (deafened || isInside(lane.muted, t)) drawBadge(x + size - badge * 0.85, y + size - badge * 0.85, badge, deafened ? icons.deafen : icons.micOff, COLORS.red, "#1e1f22");
+            if (isInside(lane.streaming, t)) drawBadge(x + size - badge * 0.85, y - badge * 0.15, badge, icons.screen, "#fff", screenAudio ? COLORS.green : COLORS.red);
+            const sound = soundNow(lane);
+            if (sound) {
+                ctx.font = `${Math.round(badge)}px ${EMOJI_FONT}`;
+                ctx.textAlign = "left";
+                ctx.fillText(sound.emoji ?? "🔊", x - badge * 0.15, y + size);
+            }
+        };
+
+        const listNames = (people: Lane[]) => people.slice(0, 4).map(nameOf).join(", ") + (people.length > 4 ? ` +${people.length - 4}` : "");
+
+        // Few people get big tiles with names. When tiles would be too small to read, everyone becomes a small picture
+        // and a caption names whoever is making sound. Returns how many people were drawn
+        const drawPeople = (people: Lane[], box: Box) => {
+            if (!people.length) {
+                ctx.textAlign = "center";
+                ctx.fillStyle = COLORS.subtle;
+                ctx.font = `500 20px ${FONT}`;
+                ctx.fillText(isStage ? "Nobody is on stage" : "Nobody is in voice", box.x + box.w / 2, box.y + box.h / 2);
+                return 0;
+            }
+
+            const tiles = people.flatMap(lane => tileCount(lane) === 2 ? [{ lane, screen: false }, { lane, screen: true }] : [{ lane, screen: false }]);
+            const tileGrid = fitGrid(tiles.length, box, gap, 1.6);
+            if (tileGrid.h >= MIN_TILE_H) {
+                const w = (box.w - gap * (tileGrid.columns - 1)) / tileGrid.columns;
+                const { h } = tileGrid;
+                const top = box.y + (box.h - (h * tileGrid.rows + gap * (tileGrid.rows - 1))) / 2;
+                tiles.forEach(({ lane, screen }, i) => {
+                    const x = box.x + (i % tileGrid.columns) * (w + gap);
+                    const y = top + Math.floor(i / tileGrid.columns) * (h + gap);
+                    (screen ? drawScreenTile : drawPersonTile)(lane, x, y, w, h);
+                });
+                return people.length;
+            }
+
+            const faceGap = 6;
+            const caption = 30;
+            const faces: Box = { ...box, h: box.h - caption - 8 };
+            const fitCount = Math.floor((faces.w + faceGap) / (MIN_FACE + faceGap)) * Math.floor((faces.h + faceGap) / (MIN_FACE + faceGap));
+            const capacity = Math.max(1, Math.min(MAX_VISIBLE, fitCount));
+            const shown = pick(people, people.length > capacity ? capacity - 1 : capacity);
+            const hidden = people.length - shown.length;
+            const grid = fitGrid(shown.length + (hidden ? 1 : 0), faces, faceGap, 1);
+            const size = Math.min(grid.h, 110);
+            const left = faces.x + (faces.w - (grid.columns * size + faceGap * (grid.columns - 1))) / 2;
+            const top = faces.y + (faces.h - (grid.rows * size + faceGap * (grid.rows - 1))) / 2;
+            const at = (i: number) => [left + (i % grid.columns) * (size + faceGap), top + Math.floor(i / grid.columns) * (size + faceGap)] as const;
+            shown.forEach((lane, i) => drawFace(lane, ...at(i), size));
+            if (hidden) drawMore(...at(shown.length), size, hidden);
+
+            const talking = people.filter(l => isInside(l.speaking, t));
+            const screens = people.filter(l => isInside(l.screenAudio, t));
+            const parts = [talking.length && `Talking: ${listNames(talking)}`, screens.length && `Screen audio: ${listNames(screens)}`].filter(Boolean) as string[];
+            const captionY = box.y + box.h - 10;
+            roundRect(ctx, box.x, captionY - 22, box.w, caption, 10);
+            ctx.fillStyle = "rgba(0, 0, 0, 0.3)";
+            ctx.fill();
+            ctx.beginPath();
+            ctx.arc(box.x + 16, captionY - 7, 5, 0, Math.PI * 2);
+            ctx.fillStyle = parts.length ? COLORS.green : COLORS.subtle;
+            ctx.fill();
+            ctx.textAlign = "left";
+            ctx.fillStyle = parts.length ? COLORS.text : COLORS.subtle;
+            ctx.font = `600 15px ${FONT}`;
+            ctx.fillText(fitText(ctx, parts.length ? parts.join("  ·  ") : "Nobody is talking", box.w - 40), box.x + 30, captionY - 2);
+            return shown.length;
+        };
+
+        const speakersShown = drawPeople(speakers, area);
+
+        // Stage audience: rows of small pictures, up to the video's limit, then a count for the rest
         if (isStage) {
             const stripY = area.y + area.h + 14;
-            const stripH = AUDIENCE_STRIP - 14;
-            roundRect(ctx, area.x, stripY, area.w, stripH, 14);
+            roundRect(ctx, area.x, stripY, area.w, audienceH, 14);
             ctx.fillStyle = COLORS.panel;
             ctx.fill();
             ctx.textAlign = "left";
             ctx.fillStyle = COLORS.subtle;
             ctx.font = `700 13px ${FONT}`;
-            ctx.fillText("AUDIENCE", area.x + 18, stripY + 26);
+            ctx.fillText("AUDIENCE", area.x + 16, stripY + 27);
+            const labelWidth = ctx.measureText("AUDIENCE").width;
             ctx.fillStyle = COLORS.text;
-            ctx.font = `600 16px ${FONT}`;
-            ctx.fillText(`${listeners.length} listening`, area.x + 18, stripY + 48);
+            ctx.font = `600 15px ${FONT}`;
+            ctx.fillText(`${listeners.length} listening`, area.x + 26 + labelWidth, stripY + 27);
 
-            const size = 38;
-            const step = 30;
-            const startX = area.x + 170;
-            const space = area.x + area.w - 70 - startX;
-            const fits = Math.max(0, Math.floor((space - size) / step) + 1);
-            const pictures = listeners.slice(0, listeners.length > fits ? fits - 1 : fits);
-            const py = stripY + (stripH - size) / 2;
-            pictures.forEach((lane, i) => {
-                const px = startX + i * step;
-                ctx.beginPath();
-                ctx.arc(px + size / 2, py + size / 2, size / 2 + 3, 0, Math.PI * 2);
-                ctx.fillStyle = "#1e1f22";
-                ctx.fill();
-                drawPicture(ctx, avatars.get(lane.participant.id) ?? null, names.get(lane.participant.id) ?? lane.participant.name, px, py, size, size / 2);
-            });
-            if (listeners.length > pictures.length) {
-                const px = startX + pictures.length * step;
-                ctx.beginPath();
-                ctx.arc(px + size / 2, py + size / 2, size / 2 + 3, 0, Math.PI * 2);
-                ctx.fillStyle = "#1e1f22";
-                ctx.fill();
-                ctx.beginPath();
-                ctx.arc(px + size / 2, py + size / 2, size / 2, 0, Math.PI * 2);
-                ctx.fillStyle = "#4e5058";
-                ctx.fill();
-                ctx.textAlign = "center";
-                ctx.fillStyle = COLORS.text;
-                ctx.font = `700 ${listeners.length - pictures.length > 999 ? 10 : 12}px ${FONT}`;
-                ctx.fillText(`+${listeners.length - pictures.length}`, px + size / 2, py + size / 2 + 4);
-            }
+            const capacity = Math.max(1, Math.min(audienceRows * AUDIENCE_PER_ROW, MAX_VISIBLE - speakersShown));
+            const shown = listeners.slice(0, listeners.length > capacity ? capacity - 1 : capacity);
+            const at = (i: number) => [area.x + 14 + (i % AUDIENCE_PER_ROW) * AUDIENCE_STEP, stripY + 40 + Math.floor(i / AUDIENCE_PER_ROW) * AUDIENCE_STEP] as const;
+            shown.forEach((lane, i) => drawFacePicture(lane, ...at(i), AUDIENCE_FACE));
+            if (listeners.length > shown.length) drawMore(...at(shown.length), AUDIENCE_FACE, listeners.length - shown.length);
             if (!listeners.length) {
-                ctx.textAlign = "left";
                 ctx.fillStyle = COLORS.subtle;
                 ctx.font = `500 14px ${FONT}`;
-                ctx.fillText("Nobody in the audience", startX, stripY + stripH / 2 + 5);
+                ctx.fillText("Nobody in the audience", area.x + 16, stripY + 62);
             }
         }
 
