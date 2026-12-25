@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
-import type { Participant, ReplayMeta } from "./types";
+import type { ChatAttachment, ChatVisual, Participant, ReplayMeta } from "./types";
 
 export interface Segment {
     start: number;
@@ -35,14 +35,16 @@ export interface Lane {
     watched: Segment[];
     // Stage listeners: in the room but not on stage
     audience: Segment[];
+    // Typing in the voice channel's chat
+    typing: Segment[];
     soundboard: SoundboardPlay[];
     joins: number[];
     leaves: number[];
     talkMs: number;
 }
 
-type SegmentKey = "speaking" | "muted" | "deafened" | "present" | "streaming" | "camera" | "screenAudio" | "watched" | "audience";
-const SEGMENT_KEYS: SegmentKey[] = ["speaking", "muted", "deafened", "present", "streaming", "camera", "screenAudio", "watched", "audience"];
+type SegmentKey = "speaking" | "muted" | "deafened" | "present" | "streaming" | "camera" | "screenAudio" | "watched" | "audience" | "typing";
+const SEGMENT_KEYS: SegmentKey[] = ["speaking", "muted", "deafened", "present", "streaming", "camera", "screenAudio", "watched", "audience", "typing"];
 
 // Short pauses inside a sentence would otherwise split one turn into many tiny bars
 const MERGE_GAP_MS = 350;
@@ -121,7 +123,7 @@ export function buildLanes(meta: ReplayMeta): Lane[] {
             lane = {
                 participant: participants.get(userId) ?? { id: userId, name: "Unknown user", username: userId, avatar: null },
                 isSelf: userId === meta.selfId,
-                speaking: [], muted: [], deafened: [], present: [], streaming: [], camera: [], screenAudio: [], watched: [], audience: [], soundboard: [],
+                speaking: [], muted: [], deafened: [], present: [], streaming: [], camera: [], screenAudio: [], watched: [], audience: [], typing: [], soundboard: [],
                 joins: [], leaves: [], talkMs: 0
             };
             lanes.set(userId, lane);
@@ -159,6 +161,12 @@ export function buildLanes(meta: ReplayMeta): Lane[] {
             lane.soundboard.push({ t, soundId, name, emoji, emojiId, volume });
             continue;
         }
+        if (event.type === "typing") {
+            toggle(lane, "typing", event.on, event.t);
+            continue;
+        }
+        // Messages, edits and reactions are shown from buildChat
+        if (event.type !== "voice") continue;
 
         const wasPresent = open.get(event.userId)!.present != null;
         if (event.inChannel && !wasPresent && event.t > 0) lane.joins.push(event.t);
@@ -198,4 +206,78 @@ const totalMs = (segments: Segment[]) => segments.reduce((sum, s) => sum + s.end
 // Stage listeners who never went on stage, talked or played a sound
 export function isListenerOnly(lane: Lane) {
     return !lane.isSelf && lane.audience.length > 0 && !lane.speaking.length && !lane.soundboard.length && totalMs(lane.audience) >= totalMs(lane.present);
+}
+
+export interface ChatReaction {
+    t: number;
+    userId: string;
+    emoji: string;
+    emojiId: string | null;
+    added: boolean;
+}
+
+export interface ChatMessage {
+    id: string;
+    t: number;
+    userId: string;
+    content: string;
+    attachments: ChatAttachment[];
+    stickers: ChatVisual[];
+    embeds: ChatVisual[];
+    replyTo: { userId: string; content: string; } | null;
+    // False for a message sent before the replay starts, known only from an edit, delete or reaction in it
+    sentInReplay: boolean;
+    edits: { t: number; content: string; }[];
+    deletedAt: number | null;
+    reactions: ChatReaction[];
+}
+
+// Folds edits, deletes and reactions into the messages they belong to, in the order they were sent
+export function buildChat(meta: ReplayMeta): ChatMessage[] {
+    const messages = new Map<string, ChatMessage>();
+    const find = (messageId: string, userId: string, t: number, content = "") => {
+        let message = messages.get(messageId);
+        if (!message) {
+            message = { id: messageId, t, userId, content, attachments: [], stickers: [], embeds: [], replyTo: null, sentInReplay: false, edits: [], deletedAt: null, reactions: [] };
+            messages.set(messageId, message);
+        }
+        return message;
+    };
+
+    for (const event of [...meta.events].sort((a, b) => a.t - b.t)) {
+        if (event.type === "message") {
+            const { messageId, t, userId, content, attachments, stickers, embeds, replyTo } = event;
+            messages.set(messageId, { id: messageId, t, userId, content, attachments, stickers, embeds, replyTo, sentInReplay: true, edits: [], deletedAt: null, reactions: [] });
+        } else if (event.type === "message-embeds") {
+            find(event.messageId, event.userId, event.t).embeds = event.embeds;
+        } else if (event.type === "message-edit") {
+            find(event.messageId, event.userId, event.t).edits.push({ t: event.t, content: event.content });
+        } else if (event.type === "message-delete") {
+            find(event.messageId, event.userId, event.t, event.content).deletedAt = event.t;
+        } else if (event.type === "reaction") {
+            const { t, userId, emoji, emojiId, added } = event;
+            find(event.messageId, "", t).reactions.push({ t, userId, emoji, emojiId, added });
+        }
+    }
+    return [...messages.values()].sort((a, b) => a.t - b.t);
+}
+
+// The text as it read at a moment of playback. Like Discord, a message that is only a GIF or image link shows the picture alone
+export function contentAt(message: ChatMessage, t: number) {
+    const text = message.edits.findLast(e => e.t <= t)?.content ?? message.content;
+    return /^https?:\/\/\S+$/.test(text.trim()) && message.embeds.some(e => e.preview) ? "" : text;
+}
+
+// Reactions standing at a moment of playback, with who left each
+export function reactionsAt(message: ChatMessage, t: number) {
+    const standing = new Map<string, { emoji: string; emojiId: string | null; users: Set<string>; }>();
+    for (const r of message.reactions) {
+        if (r.t > t) break;
+        const key = r.emojiId ?? r.emoji;
+        const entry = standing.get(key) ?? { emoji: r.emoji, emojiId: r.emojiId, users: new Set<string>() };
+        if (r.added) entry.users.add(r.userId);
+        else entry.users.delete(r.userId);
+        standing.set(key, entry);
+    }
+    return [...standing.values()].filter(r => r.users.size);
 }
