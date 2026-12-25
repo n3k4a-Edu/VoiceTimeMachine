@@ -265,7 +265,7 @@ interface LiveIdentity {
 // The copy saved with the replay is only a fallback for accounts Discord cannot return anymore
 function useLiveIdentity(participant: Participant, guildId: string | null): LiveIdentity {
     const user = useStateFromStores([UserStore], () => UserStore.getUser(participant.id));
-    const nick = useStateFromStores([GuildMemberStore], () => guildId ? GuildMemberStore.getNick(guildId, participant.id) : null);
+    const member = useStateFromStores([GuildMemberStore], () => guildId ? GuildMemberStore.getMember(guildId, participant.id) : null);
 
     useEffect(() => {
         // Not cached when you share no server with them anymore, so ask the API. The store update re-renders this
@@ -274,7 +274,9 @@ function useLiveIdentity(participant: Participant, guildId: string | null): Live
 
     if (!user) return { name: participant.name, username: participant.username, avatar: participant.avatar, renamedFrom: null };
 
-    const name = nick || user.globalName || user.username;
+    // Discord only caches members of servers it has loaded. Without the member its server nickname is unknown,
+    // so keep the saved name rather than showing the username and calling that a rename
+    const name = guildId && !member ? participant.name : member?.nick || user.globalName || user.username;
     return {
         name,
         username: user.username,
