@@ -11,7 +11,7 @@ import { ChatIcon, FileIcon } from "./icons";
 import { useLiveIdentity } from "./identity";
 import { emojiUrl } from "./soundboard";
 import { ChatMessage, contentAt, formatTime, isInside, Lane, reactionsAt } from "./timeline";
-import type { ChatAttachment, Participant } from "./types";
+import type { ChatAttachment, ChatVisual, Participant } from "./types";
 
 const cl = classNameFactory("vc-vr-");
 const UNKNOWN: Participant = { id: "", name: "Someone", username: "", avatar: null };
@@ -43,13 +43,16 @@ function Avatar({ participant, guildId }: { participant: Participant; guildId: s
         : <div className={cl("chat-avatar", "chat-avatar-fallback")} aria-hidden="true">{name.charAt(0).toUpperCase()}</div>;
 }
 
-// Images show while Discord still serves them; expired links fall back to the file's name and size
+// Pictures show from the copy kept with the replay, so they stay after Discord's link expires.
+// Clicking opens the original while Discord still serves it
 function Attachment({ attachment }: { attachment: ChatAttachment; }) {
     const [broken, setBroken] = useState(false);
-    if (attachment.kind === "image" && !broken) {
+    const src = attachment.preview ?? (attachment.kind === "image" ? attachment.url : null);
+    if (src && !broken) {
         return (
-            <a className={cl("chat-image")} href={attachment.url} target="_blank" rel="noreferrer" title={attachment.name}>
-                <img src={attachment.url} alt={attachment.name} loading="lazy" onError={() => setBroken(true)} />
+            <a className={cl("chat-image")} href={attachment.url} target="_blank" rel="noreferrer" title={`${attachment.name} · ${formatSize(attachment.size)}`}>
+                <img src={src} alt={attachment.name} loading="lazy" onError={() => setBroken(true)} />
+                {attachment.kind === "video" && <span className={cl("chat-image-badge")}>▶ Video</span>}
             </a>
         );
     }
@@ -59,6 +62,16 @@ function Attachment({ attachment }: { attachment: ChatAttachment; }) {
             <span className={cl("chat-file-name")}>{attachment.name}</span>
             <span className={cl("chat-file-size")}>{attachment.kind} · {formatSize(attachment.size)}</span>
         </a>
+    );
+}
+
+function Visual({ visual, kind }: { visual: ChatVisual; kind: "sticker" | "embed"; }) {
+    if (!visual.preview) return <span className={cl("chat-chip")}>{kind === "sticker" ? `Sticker: ${visual.label}` : visual.label}</span>;
+    return (
+        <span className={cl(kind === "sticker" ? "chat-sticker" : "chat-image")} title={visual.label}>
+            <img src={visual.preview} alt={visual.label} loading="lazy" />
+            {visual.label === "GIF" && <span className={cl("chat-image-badge")}>GIF</span>}
+        </span>
     );
 }
 
@@ -104,9 +117,9 @@ function Message({ message, ms, participants, guildId, focused, onSeekMs }: { me
                     </div>
                 )}
                 {(message.stickers.length > 0 || message.embeds.length > 0) && (
-                    <div className={cl("chat-chips")}>
-                        {message.stickers.map((s, i) => <span key={`s${i}`} className={cl("chat-chip")}>Sticker: {s}</span>)}
-                        {message.embeds.map((e, i) => <span key={`e${i}`} className={cl("chat-chip")}>{e}</span>)}
+                    <div className={cl("chat-attachments")}>
+                        {message.stickers.map((s, i) => <Visual key={`s${i}`} visual={s} kind="sticker" />)}
+                        {message.embeds.map((e, i) => <Visual key={`e${i}`} visual={e} kind="embed" />)}
                     </div>
                 )}
                 {reactions.length > 0 && (
