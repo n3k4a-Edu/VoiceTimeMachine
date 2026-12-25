@@ -305,7 +305,23 @@ export async function listReplays(_: IpcMainInvokeEvent): Promise<ReplaySummary[
         }
     }));
 
-    return summaries.filter(s => s != null).sort((a, b) => b.createdAt - a.createdAt);
+    const found = summaries.filter(s => s != null);
+
+    // Older replays only stored the server name. Group them with the server id that a newer replay used for the same name
+    const isId = (key: string) => /^\d{15,}$/.test(key);
+    const byName = new Map<string, { key: string; icon: string | null; }>();
+    for (const guild of found.flatMap(s => s.guilds)) {
+        if (isId(guild.key) && !byName.get(guild.name)?.icon) byName.set(guild.name, { key: guild.key, icon: guild.icon });
+    }
+    for (const guild of found.flatMap(s => s.guilds)) {
+        const match = byName.get(guild.name);
+        if (!isId(guild.key) && match) {
+            guild.key = match.key;
+            guild.icon ??= match.icon;
+        }
+    }
+
+    return found.sort((a, b) => b.createdAt - a.createdAt);
 }
 
 export async function readReplay(_: IpcMainInvokeEvent, id: string) {
