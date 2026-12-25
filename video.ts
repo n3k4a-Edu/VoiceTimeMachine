@@ -269,34 +269,90 @@ export async function exportVideo(options: ExportOptions): Promise<ExportResult>
 
         // Participant tiles
         const area = { x: 40, y: 130, w: 880, h: 450 };
-        const shown = present.slice(0, present.length > 16 ? 15 : 16);
+        // Like Discord, a screen share gets its own tile right after the person sharing it
+        const tiles = present.flatMap(lane => isInside(lane.streaming, t) ? [{ lane, screen: false }, { lane, screen: true }] : [{ lane, screen: false }]);
+        const shown = tiles.slice(0, tiles.length > 16 ? 15 : 16);
+        const hidden = new Set(tiles.slice(shown.length).filter(tile => !tile.screen).map(tile => tile.lane)).size;
         if (!shown.length) {
             ctx.textAlign = "center";
             ctx.fillStyle = COLORS.subtle;
             ctx.font = `500 20px ${FONT}`;
             ctx.fillText("Nobody is in voice", area.x + area.w / 2, area.y + area.h / 2);
         }
-        const columns = gridColumns(shown.length + (present.length > shown.length ? 1 : 0));
-        const rows = Math.ceil((shown.length + (present.length > shown.length ? 1 : 0)) / columns) || 1;
+        const columns = gridColumns(shown.length + (tiles.length > shown.length ? 1 : 0));
+        const rows = Math.ceil((shown.length + (tiles.length > shown.length ? 1 : 0)) / columns) || 1;
         const gap = 14;
         const tileW = (area.w - gap * (columns - 1)) / columns;
         const tileH = Math.min(tileW * 0.62, (area.h - gap * (rows - 1)) / rows);
         const top = area.y + (area.h - (tileH * rows + gap * (rows - 1))) / 2;
 
-        shown.forEach((lane, i) => {
+        const drawLive = (x: number, y: number) => {
+            ctx.font = `800 13px ${FONT}`;
+            const liveWidth = ctx.measureText("LIVE").width + 16;
+            roundRect(ctx, x + 10, y + 10, liveWidth, 22, 6);
+            ctx.fillStyle = COLORS.red;
+            ctx.fill();
+            ctx.fillStyle = "#fff";
+            ctx.textAlign = "center";
+            ctx.fillText("LIVE", x + 10 + liveWidth / 2, y + 26);
+        };
+
+        const drawScreenTile = (lane: Lane, x: number, y: number) => {
+            const screenAudio = isInside(lane.screenAudio, t);
+            const watching = isInside(lane.watched, t);
+            const name = names.get(lane.participant.id) ?? lane.participant.name;
+
+            ctx.save();
+            roundRect(ctx, x, y, tileW, tileH, 16);
+            const fill = ctx.createLinearGradient(x, y, x, y + tileH);
+            fill.addColorStop(0, "rgba(155, 89, 242, 0.14)");
+            fill.addColorStop(1, "rgba(0, 0, 0, 0.35)");
+            ctx.fillStyle = fill;
+            if (screenAudio) {
+                ctx.shadowColor = COLORS.screen;
+                ctx.shadowBlur = 24;
+            }
+            ctx.fill();
+            ctx.restore();
+            roundRect(ctx, x + 1.5, y + 1.5, tileW - 3, tileH - 3, 15);
+            ctx.strokeStyle = screenAudio ? COLORS.screen : "rgba(155, 89, 242, 0.3)";
+            ctx.lineWidth = screenAudio ? 3 : 1.5;
+            ctx.stroke();
+            drawLive(x, y);
+
+            const size = Math.min(tileH * 0.36, 90);
+            const cx = x + tileW / 2;
+            const cy = y + tileH * 0.38;
+            drawIcon(ctx, icons.screen, cx - size / 2, cy - size / 2, size, screenAudio ? COLORS.screen : COLORS.subtle);
+            const avatarSize = size * 0.42;
+            drawPicture(ctx, avatars.get(lane.participant.id) ?? null, name, cx + size * 0.18, cy + size * 0.02, avatarSize, avatarSize / 2);
+
+            ctx.textAlign = "center";
+            ctx.fillStyle = COLORS.text;
+            ctx.font = `600 ${Math.round(Math.max(13, Math.min(19, size * 0.22)))}px ${FONT}`;
+            ctx.fillText(fitText(ctx, lane.isSelf ? "Your screen" : `${name}'s screen`, tileW - 28), cx, cy + size / 2 + Math.max(20, size * 0.3));
+
+            // Says plainly whether the screen's sound is in the recording, and if not, why
+            const pillY = Math.min(y + tileH - 36, cy + size / 2 + Math.max(32, size * 0.48));
+            if (screenAudio) drawPill(ctx, "Screen audio", cx, pillY, "#fff", COLORS.screen, icons.voice);
+            else if (lane.isSelf) drawPill(ctx, "Your stream audio isn't recorded", cx, pillY, COLORS.subtle, "rgba(0, 0, 0, 0.4)");
+            else if (watching) drawPill(ctx, "Watching · no sound", cx, pillY, COLORS.muted, "rgba(0, 0, 0, 0.4)");
+            else drawPill(ctx, "Not watching · audio not recorded", cx, pillY, COLORS.subtle, "rgba(0, 0, 0, 0.4)");
+        };
+
+        shown.forEach(({ lane, screen }, i) => {
             const x = area.x + (i % columns) * (tileW + gap);
             const y = top + Math.floor(i / columns) * (tileH + gap);
+            if (screen) return drawScreenTile(lane, x, y);
             const { id } = lane.participant;
             const talking = isInside(lane.speaking, t);
-            const screenAudio = isInside(lane.screenAudio, t);
             const live = isInside(lane.streaming, t);
             const name = (names.get(id) ?? lane.participant.name) + (lane.isSelf ? " (you)" : "");
 
             ctx.save();
             roundRect(ctx, x, y, tileW, tileH, 16);
             ctx.fillStyle = COLORS.panel;
-            // Green when they talk, purple while only their screen share makes sound
-            const glow = talking ? COLORS.green : screenAudio ? COLORS.screen : null;
+            const glow = talking ? COLORS.green : null;
             if (glow) {
                 ctx.shadowColor = glow;
                 ctx.shadowBlur = 24;
@@ -309,32 +365,13 @@ export async function exportVideo(options: ExportOptions): Promise<ExportResult>
                 ctx.lineWidth = 3;
                 ctx.stroke();
             }
-            if (live) {
-                ctx.font = `800 13px ${FONT}`;
-                const liveWidth = ctx.measureText("LIVE").width + 16;
-                roundRect(ctx, x + 10, y + 10, liveWidth, 22, 6);
-                ctx.fillStyle = COLORS.red;
-                ctx.fill();
-                ctx.fillStyle = "#fff";
-                ctx.textAlign = "center";
-                ctx.fillText("LIVE", x + 10 + liveWidth / 2, y + 26);
-            }
+            if (live) drawLive(x, y);
             // The emoji of a soundboard sound stays on the tile while the sound plays
             const sound = lane.soundboard.findLast(p => t >= p.t && t < p.t + (options.soundDurations[p.soundId] ?? DEFAULT_SOUND_MS));
             if (sound) {
                 ctx.font = `${Math.round(Math.min(34, tileH * 0.16))}px "Segoe UI Emoji", "Noto Color Emoji", ${FONT}`;
                 ctx.textAlign = "right";
                 ctx.fillText(sound.emoji ?? "🔊", x + tileW - 12, y + tileH - 14);
-            }
-            if (screenAudio) {
-                const size = 28;
-                const sx = x + 10;
-                const sy = y + tileH - size - 10;
-                ctx.beginPath();
-                ctx.arc(sx + size / 2, sy + size / 2, size / 2, 0, Math.PI * 2);
-                ctx.fillStyle = "rgba(0, 0, 0, 0.55)";
-                ctx.fill();
-                drawIcon(ctx, icons.voice, sx + 6, sy + 6, size - 12, COLORS.screen);
             }
 
             const size = Math.min(tileH * 0.5, 120);
@@ -367,7 +404,7 @@ export async function exportVideo(options: ExportOptions): Promise<ExportResult>
                 drawIcon(ctx, deafened ? icons.deafen : icons.micOff, bx + 6, by + 6, badgeSize - 12, COLORS.red);
             }
         });
-        if (present.length > shown.length) {
+        if (tiles.length > shown.length) {
             const i = shown.length;
             const x = area.x + (i % columns) * (tileW + gap);
             const y = top + Math.floor(i / columns) * (tileH + gap);
@@ -377,7 +414,7 @@ export async function exportVideo(options: ExportOptions): Promise<ExportResult>
             ctx.textAlign = "center";
             ctx.fillStyle = COLORS.muted;
             ctx.font = `700 28px ${FONT}`;
-            ctx.fillText(`+${present.length - shown.length}`, x + tileW / 2, y + tileH / 2 + 10);
+            ctx.fillText(hidden ? `+${hidden}` : "+ screens", x + tileW / 2, y + tileH / 2 + 10);
         }
 
         // Activity feed: what happened most recently, with the real time it happened
