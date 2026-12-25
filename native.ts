@@ -14,7 +14,7 @@ import { join } from "path";
 
 import { bufferedMs, Chunk, createBufferState, DATA_FOLDER, lastRecordedEnd, replayPaths, saveState, trimState, WAV_HEADER_SIZE } from "./buffer";
 import { clearSpool, deleteRecovery, findRecovery, flushSpool, loadRecovery, spoolChunk, spoolEvents } from "./spool";
-import type { Participant, RecoveryInfo, ReplayConfig, ReplayEvent, ReplayMeta, ReplayStatus, ReplaySummary, SaveResult } from "./types";
+import type { Participant, RecoveryInfo, ReplayConfig, ReplayEvent, ReplayMeta, ReplayStatus, ReplaySummary, Room, SaveResult } from "./types";
 
 const POLL_INTERVAL_MS = 250;
 const SPOOL_INTERVAL_MS = 10_000;
@@ -51,8 +51,10 @@ let config: ReplayConfig = {
     trimSilence: true,
     micVolume: 100,
     channelId: null,
+    guildId: null,
     guildName: "",
     channelName: "Voice",
+    guildIcon: null,
     selfId: ""
 };
 
@@ -82,11 +84,15 @@ function addChunk(kind: "loopback" | "mic", chunk: Chunk) {
     spoolChunk(kind, chunk);
 }
 
-// Starts a new room entry whenever capture runs in a different channel than the last one
+// Starts a new room entry whenever capture runs in a different channel than the last one.
+// The server icon arrives a moment later, so the current room is updated in place
 function noteRoom() {
-    const { channelId, guildName, channelName } = config;
-    if (!capturing || !channelId || live.rooms[live.rooms.length - 1]?.channelId === channelId) return;
-    live.rooms.push({ t: Date.now(), channelId, guildName, channelName });
+    const { channelId, guildId, guildName, channelName, guildIcon } = config;
+    if (!capturing || !channelId) return;
+
+    const last = live.rooms[live.rooms.length - 1];
+    if (last?.channelId === channelId) Object.assign(last, { guildId, guildName, channelName, guildIcon: guildIcon ?? last.guildIcon });
+    else live.rooms.push({ t: Date.now(), channelId, guildId, guildName, channelName, guildIcon });
 }
 
 function storeRuns(runs: CaptureRun[]) {
@@ -276,11 +282,12 @@ export async function listReplays(_: IpcMainInvokeEvent): Promise<ReplaySummary[
             const paths = replayPaths(folder, id);
             if (!existsSync(paths.wav)) return null;
             const meta: ReplayMeta = JSON.parse(await readFile(paths.meta, "utf8"));
-            const rooms = meta.rooms?.length ? meta.rooms : [{ guildName: meta.guildName, channelName: meta.channelName }];
+            const rooms: Partial<Room>[] = meta.rooms?.length ? meta.rooms : [{ guildName: meta.guildName, channelName: meta.channelName }];
             return {
                 id,
                 title: rooms.map(r => r.channelName).join(" → "),
                 guildName: [...new Set(rooms.map(r => r.guildName).filter(Boolean))].join(", "),
+                guildIcon: rooms.find(r => r.guildIcon)?.guildIcon ?? null,
                 createdAt: meta.createdAt,
                 durationMs: meta.durationMs,
                 participantCount: meta.participants.length,
