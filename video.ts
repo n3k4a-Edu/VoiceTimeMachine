@@ -6,8 +6,9 @@
 
 import { DEAFEN_PATH, MIC_OFF_PATH, SCREEN_PATH, VOICE_CHANNEL_PATH } from "./icons";
 import { resolveIdentity } from "./identity";
+import { lottieFrames } from "./lottie";
 import { DEFAULT_SOUND_MS } from "./soundboard";
-import { buildChat, ChatMessage, contentAt, formatTime, isInside, Lane, mergeSegments, reactionsAt, screenKey, Segment, SOUNDBOARD_KEY, soundboardSegments } from "./timeline";
+import { buildChat, ChatMessage, contentAt, EMOJI_TOKEN, formatTime, isInside, Lane, MEDIA_KEY, mediaSegments, mergeSegments, onlyEmoji, reactionsAt, screenKey, Segment, SOUNDBOARD_KEY, soundboardSegments } from "./timeline";
 import type { ReplayMeta, Room } from "./types";
 import { MuxFrame, muxWebM } from "./webm";
 
@@ -35,8 +36,12 @@ const GAIN_BLOCK = 480;
 const FEED_ITEMS = 8;
 const FEED_BOTTOM = 590;
 // Where the chat panel starts in the right column when the replay has chat
-const CHAT_TOP = 372;
+const CHAT_TOP = 318;
 const CHAT_PICTURES = 3;
+// Videos and audio played from the chat, the same amber the viewer marks them with
+const MEDIA_COLOR = "#f0b232";
+const ANIMATE_MS = 4000;
+const MAX_ANIMATION_FRAMES = 120;
 const CHAT_PICTURE_H = 64;
 // Most people the video draws at once; everyone past this is a "+N"
 const MAX_VISIBLE = 200;
@@ -266,6 +271,95 @@ function fitText(ctx: CanvasRenderingContext2D, value: string, maxWidth: number)
     return cut + "…";
 }
 
+// An animated picture decoded into frames, or a Lottie sticker drawn on demand
+interface Moving {
+    durationMs: number;
+    width: number;
+    height: number;
+    frame(ms: number): CanvasImageSource;
+}
+type Picture = ImageBitmap | Moving;
+
+const isMoving = (picture: Picture | undefined): picture is Moving => !!picture && "frame" in picture;
+// Animations move for a few seconds after they were sent and then rest on their first frame, so a sticker
+// left on screen doesn't turn every following moment into new video frames
+const pictureAt = (picture: Picture, elapsed: number) => isMoving(picture) ? picture.frame(elapsed < ANIMATE_MS ? elapsed : 0) : picture;
+const emojiCdn = (id: string, animated: boolean) => `https://cdn.discordapp.com/emojis/${id}.${animated ? "gif" : "webp"}?size=48`;
+
+async function decodeAnimation(src: string): Promise<Moving | null> {
+    try {
+        const blob = await (await fetch(src)).blob();
+        if (typeof ImageDecoder === "undefined" || !await ImageDecoder.isTypeSupported(blob.type)) return null;
+        const decoder = new ImageDecoder({ data: await blob.arrayBuffer(), type: blob.type });
+        await decoder.tracks.ready;
+        await decoder.completed;
+        const count = Math.min(decoder.tracks.selectedTrack?.frameCount ?? 1, MAX_ANIMATION_FRAMES);
+        if (count < 2) {
+            decoder.close();
+            return null;
+        }
+        const frames: { at: number; bitmap: ImageBitmap; }[] = [];
+        let at = 0;
+        for (let i = 0; i < count; i++) {
+            const { image } = await decoder.decode({ frameIndex: i });
+            frames.push({ at, bitmap: await createImageBitmap(image) });
+            at += (image.duration ?? 0) / 1000 || 100;
+            image.close();
+        }
+        decoder.close();
+        const total = at;
+        return {
+            durationMs: total,
+            width: frames[0].bitmap.width,
+            height: frames[0].bitmap.height,
+            frame: ms => frames.findLast(f => f.at <= ms % total)!.bitmap
+        };
+    } catch {
+        return null;
+    }
+}
+
+type Run = { text: string; } | { emoji: string; name: string; };
+
+// Splits on spaces and line breaks, keeping them, so lines can wrap between words
+const words = (text: string): Run[] => text.split(/(\n|[^\S\n]+)/).filter(Boolean).map(part => ({ text: part }));
+
+// Lays out text with custom emoji in it: emoji take a square the size of the text and wrap like words
+function layoutRich(ctx: CanvasRenderingContext2D, text: string, maxWidth: number, maxLines: number, emojiSize: number) {
+    const tokens: Run[] = [];
+    let last = 0;
+    for (const match of text.matchAll(EMOJI_TOKEN)) {
+        tokens.push(...words(text.slice(last, match.index)));
+        tokens.push({ emoji: match[3], name: match[2] });
+        last = match.index! + match[0].length;
+    }
+    tokens.push(...words(text.slice(last)));
+
+    const width = (run: Run) => "emoji" in run ? emojiSize + 2 : ctx.measureText(run.text).width;
+    const lines: Run[][] = [[]];
+    let used = 0;
+    for (let token of tokens) {
+        if ("text" in token && token.text === "\n") {
+            lines.push([]);
+            used = 0;
+            continue;
+        }
+        if (used + width(token) > maxWidth && lines[lines.length - 1].length) {
+            if ("text" in token && !token.text.trim()) continue;
+            lines.push([]);
+            used = 0;
+        }
+        if ("text" in token && width(token) > maxWidth) token = { text: fitText(ctx, token.text, maxWidth) };
+        lines[lines.length - 1].push(token);
+        used += width(token);
+    }
+    if (lines.length > maxLines) {
+        lines.length = maxLines;
+        lines[maxLines - 1].push({ text: "…" });
+    }
+    return lines;
+}
+
 // Breaks text into lines at spaces; the last line gets an ellipsis if text is left over
 function wrapText(ctx: CanvasRenderingContext2D, value: string, maxWidth: number, maxLines: number) {
     const lines: string[] = [];
@@ -344,7 +438,7 @@ function fitGrid(count: number, box: Box, gap: number, aspect: number) {
 }
 
 // Collects every moment the picture changes, snapped to stepMs and limited to the exported range
-function frameTimes(lanes: Lane[], rooms: Room[], chat: ChatMessage[], startMs: number, endMs: number, soundDurations: Record<string, number>, stepMs: number) {
+function frameTimes(lanes: Lane[], rooms: Room[], chat: ChatMessage[], motion: number[], startMs: number, endMs: number, soundDurations: Record<string, number>, stepMs: number) {
     const times = new Set<number>([startMs]);
     const add = (t: number) => {
         if (t < startMs || t >= endMs) return;
@@ -355,7 +449,7 @@ function frameTimes(lanes: Lane[], rooms: Room[], chat: ChatMessage[], startMs: 
     for (let t = startMs; t < endMs; t += KEYFRAME_EVERY_MS) add(t);
     for (const room of rooms) add(room.t);
     for (const lane of lanes) {
-        for (const segment of [...lane.speaking, ...lane.present, ...lane.muted, ...lane.deafened, ...lane.streaming, ...lane.screenAudio, ...lane.watched, ...lane.audience, ...lane.typing]) {
+        for (const segment of [...lane.speaking, ...lane.present, ...lane.muted, ...lane.deafened, ...lane.streaming, ...lane.screenAudio, ...lane.watched, ...lane.audience, ...lane.typing, ...lane.media]) {
             add(segment.start);
             add(segment.end);
         }
@@ -365,6 +459,7 @@ function frameTimes(lanes: Lane[], rooms: Room[], chat: ChatMessage[], startMs: 
         }
     }
 
+    for (const sent of motion) for (let t = sent; t <= sent + ANIMATE_MS; t += stepMs) add(t);
     for (const message of chat) {
         add(message.t);
         message.edits.forEach(e => add(e.t));
@@ -394,6 +489,11 @@ function buildFeed(lanes: Lane[], rooms: Room[], names: Map<string, string>, rep
             if (s.end < replayEnd) feed.push({ t: s.end, text: `${name} stopped sharing`, color: colors.subtle });
         }
         for (const play of lane.soundboard) feed.push({ t: play.t, text: `${name} played ${play.emoji ?? "🔊"} ${play.name}`, color: colors.accent });
+        for (const play of lane.media) {
+            const who = lane.isSelf ? "You" : name;
+            feed.push({ t: play.start, text: `${who} played the ${play.kind} ${play.name}`, color: MEDIA_COLOR });
+            if (play.end < replayEnd) feed.push({ t: play.end, text: `${who} stopped ${play.name}`, color: colors.subtle });
+        }
         for (const s of lane.watched) {
             if (s.start > 0) feed.push({ t: s.start, text: `You started watching ${name}`, color: colors.screen });
             if (s.end < replayEnd) feed.push({ t: s.end, text: `You stopped watching ${name}`, color: colors.subtle });
@@ -443,12 +543,42 @@ export async function exportVideo(options: ExportOptions): Promise<ExportResult>
     const activity = mergeSegments(lanes.flatMap(l => l.speaking), 0);
     const feed = buildFeed(lanes, rooms, names, meta.durationMs, colors);
     const chat = buildChat(meta);
-    // Pictures sent in the chat, from the small copies kept with the replay
-    const chatPictures = new Map(await mapLimit(
-        [...new Set(chat.flatMap(m => [...m.attachments, ...m.stickers, ...m.embeds].map(v => v.preview).filter((p): p is string => !!p)))],
-        6,
-        async src => [src, await loadImage(src)] as const
-    ));
+    // Pictures sent in the chat, from the copies kept with the replay: Lottie and animated stickers as animations
+    const stopLotties: (() => void)[] = [];
+    const visualPictures = new Map<object, Picture>();
+    await mapLimit(chat.flatMap(m => [...m.attachments, ...m.stickers, ...m.embeds]), 6, async visual => {
+        let picture: Picture | null = null;
+        if ("lottie" in visual && visual.lottie) {
+            const frames = lottieFrames(visual.lottie, 160);
+            if (frames) {
+                stopLotties.push(frames.destroy);
+                picture = { durationMs: frames.durationMs, width: 160, height: 160, frame: ms => (frames.draw(ms), frames.canvas) };
+            }
+        }
+        if (!picture && "animated" in visual && visual.animated) picture = await decodeAnimation(visual.animated);
+        if (!picture && visual.preview) picture = await loadImage(visual.preview);
+        if (picture) visualPictures.set(visual, picture);
+    });
+
+    // Custom emoji in messages and reactions, from the copies kept with the replay or else Discord
+    const emojiSources = new Map<string, { src: string; animated: boolean; }>();
+    for (const message of chat) {
+        for (const e of message.emojis) emojiSources.set(e.id, { src: e.image ?? emojiCdn(e.id, e.animated), animated: e.animated });
+        for (const text of [message.content, ...message.edits.map(e => e.content)]) {
+            for (const [, a, , id] of text.matchAll(EMOJI_TOKEN)) if (!emojiSources.has(id)) emojiSources.set(id, { src: emojiCdn(id, a === "a"), animated: a === "a" });
+        }
+        for (const r of message.reactions) if (r.emojiId && !emojiSources.has(r.emojiId)) emojiSources.set(r.emojiId, { src: emojiCdn(r.emojiId, !!r.animated), animated: !!r.animated });
+    }
+    const emojiPictures = new Map<string, Picture>();
+    await mapLimit([...emojiSources], 6, async ([id, { src, animated }]) => {
+        const picture = (animated ? await decodeAnimation(src) : null) ?? await loadImage(src);
+        if (picture) emojiPictures.set(id, picture);
+    });
+    // Moments right after a moving sticker or emoji was sent get every frame, so it plays
+    const motion = chat.filter(m =>
+        [...m.attachments, ...m.stickers, ...m.embeds].some(v => isMoving(visualPictures.get(v)))
+        || [m.content, ...m.edits.map(e => e.content)].some(text => [...text.matchAll(EMOJI_TOKEN)].some(match => isMoving(emojiPictures.get(match[3]))))
+    ).map(m => m.t);
     // Time out of voice is cut from the audio, so the wall clock jumps forward at each gap
     const wallClock = (t: number) => meta.startedAt + t + gaps.filter(g => g.t <= t).reduce((sum, g) => sum + g.durationMs, 0);
     const clockFormat = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit", second: "2-digit" });
@@ -641,6 +771,21 @@ export async function exportVideo(options: ExportOptions): Promise<ExportResult>
             ctx.font = `600 ${Math.round(Math.max(13, Math.min(22, size * 0.2)))}px ${FONT}`;
             ctx.fillText(fitText(ctx, name, w - 28), cx, Math.min(y + h - 10, cy + size / 2 + Math.max(22, size * 0.3)));
 
+            // A video or audio file playing from the chat: its name on top, so its sound is not taken for the person
+            const media = lane.media.find(m => t >= m.start && t < m.end);
+            if (media) {
+                ctx.font = `700 ${compact ? 11 : 13}px ${FONT}`;
+                const label = fitText(ctx, `▶ ${media.name}`, w - 120);
+                const pillW = ctx.measureText(label).width + 16;
+                const pillH = compact ? 18 : 22;
+                roundRect(ctx, x + (w - pillW) / 2, y + 10, pillW, pillH, 6);
+                ctx.fillStyle = MEDIA_COLOR;
+                ctx.fill();
+                ctx.fillStyle = "#1e1f22";
+                ctx.textAlign = "center";
+                ctx.fillText(label, x + w / 2, y + 10 + pillH * 0.72);
+            }
+
             // Typing in the chat: three dots in the corner, like Discord's typing indicator
             if (isInside(lane.typing, t)) {
                 const pillW = compact ? 34 : 42;
@@ -757,7 +902,8 @@ export async function exportVideo(options: ExportOptions): Promise<ExportResult>
             const parts = [
                 talking.length && `Talking: ${listNames(talking)}`,
                 screens.length && `Screen audio: ${listNames(screens)}`,
-                typers.length && `Typing: ${listNames(typers)}`
+                typers.length && `Typing: ${listNames(typers)}`,
+                ...people.flatMap(l => l.media.filter(m => t >= m.start && t < m.end).map(m => `▶ ${m.name}`))
             ].filter(Boolean) as string[];
             const captionY = box.y + box.h - 10;
             roundRect(ctx, box.x, captionY - 22, box.w, caption, 10);
@@ -775,6 +921,22 @@ export async function exportVideo(options: ExportOptions): Promise<ExportResult>
         };
 
         // The voice channel's chat at this moment: newest at the bottom, edits and deletes as they happened, then who is typing
+        const drawRichLine = (line: Run[], x: number, y: number, emojiSize: number, elapsed: number, strike: boolean) => {
+            let cx = x;
+            for (const run of line) {
+                if ("text" in run) {
+                    ctx.fillText(run.text, cx, y);
+                    cx += ctx.measureText(run.text).width;
+                    continue;
+                }
+                const picture = emojiPictures.get(run.emoji);
+                if (picture) ctx.drawImage(pictureAt(picture, elapsed), cx + 1, y - emojiSize * 0.8, emojiSize, emojiSize);
+                else ctx.fillText(`:${run.name}:`, cx, y);
+                cx += picture ? emojiSize + 2 : ctx.measureText(`:${run.name}:`).width;
+            }
+            if (strike) ctx.fillRect(x, y - 5, cx - x, 1.5);
+        };
+
         const drawChat = (x: number, w: number) => {
             const top = CHAT_TOP;
             const bottom = FEED_BOTTOM;
@@ -806,25 +968,24 @@ export async function exportVideo(options: ExportOptions): Promise<ExportResult>
             const shown = chat.filter(m => m.t <= t && m.sentInReplay);
             for (let i = shown.length - 1; i >= 0; i--) {
                 const message = shown[i];
+                const elapsed = t - message.t;
                 const deleted = message.deletedAt != null && message.deletedAt <= t;
                 const edited = message.edits.some(e => e.t <= t);
                 const content = contentAt(message, t);
                 // Things with a picture are drawn as pictures, the rest are named
-                const pictures = [...message.attachments, ...message.stickers, ...message.embeds]
-                    .map(v => v.preview && chatPictures.get(v.preview))
-                    .filter((p): p is ImageBitmap => !!p)
-                    .slice(0, CHAT_PICTURES);
-                const extras = [
-                    ...message.attachments.filter(a => !a.preview).map(a => `📎 ${a.name}`),
-                    ...message.stickers.filter(v => !v.preview).map(v => `Sticker: ${v.label}`),
-                    ...message.embeds.filter(v => !v.preview).map(v => v.label)
-                ];
-                const reactions = reactionsAt(message, t).map(r => `${r.emoji} ${r.users.size}`).join("  ");
+                const visuals = [...message.attachments, ...message.stickers, ...message.embeds];
+                const pictures = visuals.map(v => visualPictures.get(v)).filter((p): p is Picture => !!p).slice(0, CHAT_PICTURES);
+                const extras = visuals.filter(v => !visualPictures.has(v)).map(v => "kind" in v ? `📎 ${v.name}` : message.stickers.includes(v) ? `Sticker: ${v.label}` : v.label);
+                const reactionText = reactionsAt(message, t).map(r => `${r.emojiId ? `<${r.animated ? "a" : ""}:${r.emoji}:${r.emojiId}>` : r.emoji} ${r.users.size}`).join("   ");
 
+                const jumbo = onlyEmoji(content);
+                const emojiSize = jumbo ? 32 : 18;
+                const lineHeight = jumbo ? 36 : 18;
+                ctx.font = jumbo ? `500 28px ${EMOJI_FONT}` : `500 14px ${FONT}`;
+                const lines = content ? layoutRich(ctx, content, textW, jumbo ? 2 : 3, emojiSize) : [];
                 ctx.font = `500 14px ${FONT}`;
-                const lines = content ? wrapText(ctx, content, textW, 3) : [];
                 const extraLine = extras.length ? fitText(ctx, extras.join(" · "), textW) : null;
-                const height = 22 + lines.length * 18 + (extraLine ? 18 : 0) + (pictures.length ? CHAT_PICTURE_H + 8 : 0) + (reactions ? 18 : 0) + 8;
+                const height = 22 + lines.length * lineHeight + (extraLine ? 18 : 0) + (pictures.length ? CHAT_PICTURE_H + 8 : 0) + (reactionText ? 20 : 0) + 8;
                 if (y - height < top + 8) break;
                 const lane = lanes.find(l => l.participant.id === message.userId);
                 let lineY = y - height + 18;
@@ -840,13 +1001,13 @@ export async function exportVideo(options: ExportOptions): Promise<ExportResult>
                 ctx.font = `500 11px ${FONT}`;
                 ctx.fillText(deleted ? "deleted" : `${new Date(wallClock(message.t)).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}${edited ? " · edited" : ""}`, textX + nameWidth + 8, lineY);
 
-                ctx.font = `500 14px ${FONT}`;
+                ctx.font = jumbo ? `500 28px ${EMOJI_FONT}` : `500 14px ${FONT}`;
                 ctx.fillStyle = deleted ? colors.subtle : colors.text;
                 for (const line of lines) {
-                    lineY += 18;
-                    ctx.fillText(line, textX, lineY);
-                    if (deleted) ctx.fillRect(textX, lineY - 5, ctx.measureText(line).width, 1.5);
+                    lineY += lineHeight;
+                    drawRichLine(line, textX, lineY, emojiSize, elapsed, deleted);
                 }
+                ctx.font = `500 14px ${FONT}`;
                 if (extraLine) {
                     lineY += 18;
                     ctx.fillStyle = colors.muted;
@@ -858,12 +1019,15 @@ export async function exportVideo(options: ExportOptions): Promise<ExportResult>
                     for (const picture of pictures) {
                         const pw = Math.min(CHAT_PICTURE_H * 1.8, picture.width * CHAT_PICTURE_H / picture.height, textX + textW - px);
                         if (pw < 24) break;
+                        const source = pictureAt(picture, elapsed);
                         ctx.save();
                         roundRect(ctx, px, py, pw, CHAT_PICTURE_H, 6);
                         ctx.clip();
-                        // Cover the box like an object-fit: cover image
-                        const scale = Math.max(pw / picture.width, CHAT_PICTURE_H / picture.height);
-                        ctx.drawImage(picture, px + (pw - picture.width * scale) / 2, py + (CHAT_PICTURE_H - picture.height * scale) / 2, picture.width * scale, picture.height * scale);
+                        // Moving stickers keep their whole shape; photos fill the box like object-fit: cover
+                        const scale = isMoving(picture)
+                            ? Math.min(pw / picture.width, CHAT_PICTURE_H / picture.height)
+                            : Math.max(pw / picture.width, CHAT_PICTURE_H / picture.height);
+                        ctx.drawImage(source, px + (pw - picture.width * scale) / 2, py + (CHAT_PICTURE_H - picture.height * scale) / 2, picture.width * scale, picture.height * scale);
                         ctx.restore();
                         if (deleted) {
                             ctx.fillStyle = "rgba(0, 0, 0, 0.55)";
@@ -873,11 +1037,12 @@ export async function exportVideo(options: ExportOptions): Promise<ExportResult>
                     }
                     lineY += CHAT_PICTURE_H + 8;
                 }
-                if (reactions) {
-                    lineY += 18;
+                if (reactionText) {
+                    lineY += 20;
                     ctx.font = `500 13px ${EMOJI_FONT}`;
                     ctx.fillStyle = colors.muted;
-                    ctx.fillText(fitText(ctx, reactions, textW), textX, lineY);
+                    const [reactionLine] = layoutRich(ctx, reactionText, textW, 1, 16);
+                    drawRichLine(reactionLine, textX, lineY, 16, elapsed, false);
                 }
                 y -= height;
             }
@@ -1012,7 +1177,7 @@ export async function exportVideo(options: ExportOptions): Promise<ExportResult>
     });
     videoEncoder.configure(videoConfig);
 
-    const times = frameTimes(lanes, rooms, chat, startMs, endMs, options.soundDurations, Math.round(1000 / quality.fps));
+    const times = frameTimes(lanes, rooms, chat, motion, startMs, endMs, options.soundDurations, Math.round(1000 / quality.fps));
     let nextKey = startMs;
     for (let i = 0; i < times.length; i++) {
         if (signal.aborted || encoderError) break;
@@ -1034,6 +1199,7 @@ export async function exportVideo(options: ExportOptions): Promise<ExportResult>
     }
     await videoEncoder.flush().catch(() => { });
     videoEncoder.close();
+    stopLotties.forEach(stop => stop());
     if (signal.aborted) throw new DOMException("Export cancelled", "AbortError");
     if (encoderError) throw encoderError;
 
@@ -1117,6 +1283,7 @@ function mixForExport({ meta, mix, you, lanes, startMs, endMs, volumes, otherSou
         { volume: (volumes[screenKey(l.participant.id)] ?? 100) / 100, segments: widen(l.screenAudio), index: 0 }
     ]);
     speech.push({ volume: (volumes[SOUNDBOARD_KEY] ?? 100) / 100, segments: soundboardSegments(lanes, soundDurations, DEFAULT_SOUND_MS), index: 0 });
+    speech.push({ volume: (volumes[MEDIA_KEY] ?? 100) / 100, segments: mediaSegments(lanes), index: 0 });
     const self = lanes.find(l => l.isSelf);
     const youVolume = self ? (volumes[self.participant.id] ?? 100) / 100 : 1;
     const otherVolume = otherSounds / 100;
