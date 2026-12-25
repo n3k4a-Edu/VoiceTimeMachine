@@ -51,9 +51,12 @@ const SEGMENT_KEYS: SegmentKey[] = ["speaking", "muted", "deafened", "present", 
 // Short pauses inside a sentence would otherwise split one turn into many tiny bars
 const MERGE_GAP_MS = 350;
 
+// m:ss, and h:mm:ss from an hour up, since automatic replays are an hour long
 export function formatTime(ms: number) {
     const total = Math.max(0, Math.floor(ms / 1000));
-    return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, "0")}`;
+    const seconds = String(total % 60).padStart(2, "0");
+    if (total < 3600) return `${Math.floor(total / 60)}:${seconds}`;
+    return `${Math.floor(total / 3600)}:${String(Math.floor(total / 60) % 60).padStart(2, "0")}:${seconds}`;
 }
 
 export function formatDate(timestamp: number) {

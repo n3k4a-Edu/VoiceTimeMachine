@@ -153,7 +153,8 @@ function ExportModal({ modalProps, request }: { modalProps: any; request: Export
                 signal: controller.signal,
                 onProgress: (stage, fraction) => setPhase({ kind: "working", stage, fraction })
             });
-            const file = new File([result.blob], `${meta.id}.webm`, { type: "video/webm" });
+            // Ids can start with their day folder, which a file name can't hold
+            const file = new File([result.blob], `${meta.id.split("/").pop()}.webm`, { type: "video/webm" });
             setPhase({ kind: "done", file, url: URL.createObjectURL(result.blob), audioBitrate: result.audioBitrate, quality: choice, savedPath: null });
         } catch (e) {
             if (controller.signal.aborted) setPhase({ kind: "idle" });
