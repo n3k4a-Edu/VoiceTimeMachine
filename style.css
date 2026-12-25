@@ -911,3 +911,185 @@
     background: var(--vr-accent);
     color: #fff;
 }
+
+/* Person search */
+
+.vc-vr-search {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+.vc-vr-search-input {
+    width: 100%;
+    box-sizing: border-box;
+    padding: 8px 10px;
+    border: 1px solid var(--border-subtle);
+    border-radius: 8px;
+    background: var(--vr-panel);
+    font-size: 14px;
+    color: var(--text-default);
+}
+
+.vc-vr-search-input::placeholder {
+    color: var(--text-muted);
+}
+
+.vc-vr-search-input:focus {
+    border-color: var(--border-focus);
+    outline: none;
+}
+
+.vc-vr-suggestions {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    max-height: 220px;
+    overflow-y: auto;
+    padding: 4px;
+    border: 1px solid var(--border-subtle);
+    border-radius: 8px;
+    background: var(--vr-panel);
+}
+
+.vc-vr-suggestion {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    min-height: 40px;
+    padding: 4px 6px;
+    border: none;
+    border-radius: 6px;
+    background: transparent;
+    text-align: left;
+    cursor: pointer;
+}
+
+.vc-vr-suggestion:hover,
+.vc-vr-suggestion:focus-visible {
+    background: var(--background-mod-normal);
+    outline: none;
+}
+
+.vc-vr-suggestion-count {
+    flex-shrink: 0;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--text-muted);
+    font-variant-numeric: tabular-nums;
+}
+
+.vc-vr-suggestion-empty {
+    padding: 8px;
+    font-size: 13px;
+    color: var(--text-muted);
+}
+
+.vc-vr-person {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+}
+
+.vc-vr-person .vc-vr-avatar {
+    width: 28px;
+    height: 28px;
+}
+
+.vc-vr-person-names {
+    display: grid;
+    min-width: 0;
+}
+
+.vc-vr-person-name {
+    overflow: hidden;
+    font-size: 14px;
+    font-weight: 600;
+    color: var(--text-strong);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.vc-vr-person-username {
+    overflow: hidden;
+    font-size: 12px;
+    color: var(--text-muted);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.vc-vr-person-pinned {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 6px 6px 6px 8px;
+    border: 1px solid var(--border-focus);
+    border-radius: 8px;
+    background: var(--vr-panel);
+}
+
+.vc-vr-person-clear {
+    display: grid;
+    flex-shrink: 0;
+    place-items: center;
+    width: 28px;
+    height: 28px;
+    padding: 0;
+    border: none;
+    border-radius: 6px;
+    background: transparent;
+    font-size: 18px;
+    line-height: 1;
+    color: var(--text-muted);
+    cursor: pointer;
+}
+
+.vc-vr-person-clear:hover {
+    background: var(--background-mod-normal);
+    color: var(--text-strong);
+}
+
+/* Profile links in the timeline */
+
+.vc-vr-lane-profile {
+    flex-shrink: 0;
+    padding: 0;
+    border: none;
+    border-radius: 50%;
+    background: transparent;
+    cursor: pointer;
+}
+
+.vc-vr-lane-profile:focus-visible,
+.vc-vr-lane-name-button:focus-visible {
+    outline: 2px solid var(--border-focus);
+    outline-offset: 2px;
+}
+
+.vc-vr-lane-name-button {
+    max-width: 100%;
+    padding: 0;
+    overflow: hidden;
+    border: none;
+    background: transparent;
+    font: inherit;
+    color: inherit;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    cursor: pointer;
+    vertical-align: bottom;
+}
+
+.vc-vr-lane-name-button:hover {
+    text-decoration: underline;
+}
+
+.vc-vr-lane-renamed {
+    margin-left: 6px;
+    font-size: 11px;
+    font-weight: 400;
+    color: var(--text-muted);
+}
