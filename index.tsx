@@ -68,13 +68,13 @@ const settings = definePluginSettings({
     },
     autoSave: {
         type: OptionType.SELECT,
-        description: "Save automatically while recording, in parts of this length. The rest of the call is saved when you leave voice",
+        description: "Keep recording and save on its own: one file per hour (or the length below), in a folder per day. The file grows every 5 minutes, a new one starts on the hour and at midnight",
         options: [
             { label: "Off (save by hand)", value: 0 },
-            { label: "Every 5 minutes", value: 5 },
-            { label: "Every 10 minutes", value: 10, default: true },
-            { label: "Every 15 minutes", value: 15 },
-            { label: "Every 30 minutes", value: 30 }
+            { label: "One file every 15 minutes", value: 15 },
+            { label: "One file every 30 minutes", value: 30 },
+            { label: "One file every hour", value: 60, default: true },
+            { label: "One file every 2 hours", value: 120 }
         ],
         onChange: pushConfig
     },
