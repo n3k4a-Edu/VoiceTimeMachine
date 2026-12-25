@@ -30,6 +30,8 @@ export interface ExportRequest {
     lanes: Lane[];
     volumes: Record<string, number>;
     otherSounds: number;
+    // Length of each soundboard sound by id, for how long it is audible
+    soundDurations: Record<string, number>;
 }
 
 type Phase =

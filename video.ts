@@ -6,7 +6,8 @@
 
 import { DEAFEN_PATH, MIC_OFF_PATH, VOICE_CHANNEL_PATH } from "./icons";
 import { resolveIdentity } from "./identity";
-import { formatTime, isInside, Lane, mergeSegments, Segment } from "./timeline";
+import { DEFAULT_SOUND_MS } from "./soundboard";
+import { formatTime, isInside, Lane, mergeSegments, screenKey, Segment, SOUNDBOARD_KEY, soundboardSegments } from "./timeline";
 import type { ReplayMeta, Room } from "./types";
 import { MuxFrame, muxWebM } from "./webm";
 
@@ -35,7 +36,8 @@ const COLORS = {
     subtle: "#80848e",
     green: "#23a55a",
     red: "#f23f43",
-    accent: "#5865f2"
+    accent: "#5865f2",
+    screen: "#9b59f2"
 };
 
 export interface ExportOptions {
@@ -48,6 +50,7 @@ export interface ExportOptions {
     // Same rules as playback: a person's volume applies while they talk, the lowest wins when people overlap
     volumes: Record<string, number>;
     otherSounds: number;
+    soundDurations: Record<string, number>;
     budgetBytes: number;
     onProgress(stage: string, fraction: number): void;
     signal: AbortSignal;
@@ -121,7 +124,7 @@ function gridColumns(count: number) {
 }
 
 // Collects every moment the picture changes, snapped to FRAME_STEP_MS and limited to the exported range
-function frameTimes(lanes: Lane[], rooms: Room[], startMs: number, endMs: number) {
+function frameTimes(lanes: Lane[], rooms: Room[], startMs: number, endMs: number, soundDurations: Record<string, number>) {
     const times = new Set<number>([startMs]);
     const add = (t: number) => {
         if (t < startMs || t >= endMs) return;
@@ -132,16 +135,21 @@ function frameTimes(lanes: Lane[], rooms: Room[], startMs: number, endMs: number
     for (let t = startMs; t < endMs; t += KEYFRAME_EVERY_MS) add(t);
     for (const room of rooms) add(room.t);
     for (const lane of lanes) {
-        for (const segment of [...lane.speaking, ...lane.present, ...lane.muted, ...lane.deafened]) {
+        for (const segment of [...lane.speaking, ...lane.present, ...lane.muted, ...lane.deafened, ...lane.streaming, ...lane.screenAudio, ...lane.watched]) {
             add(segment.start);
             add(segment.end);
+        }
+        for (const play of lane.soundboard) {
+            add(play.t);
+            add(play.t + (soundDurations[play.soundId] ?? DEFAULT_SOUND_MS));
         }
     }
 
     return [...times].filter(t => t < endMs).sort((a, b) => a - b);
 }
 
-function buildFeed(lanes: Lane[], rooms: Room[], names: Map<string, string>) {
+// Segments still open when the replay ends are closed at its end, which is not a real stop
+function buildFeed(lanes: Lane[], rooms: Room[], names: Map<string, string>, replayEnd: number) {
     const feed: FeedItem[] = [];
     for (const lane of lanes) {
         const name = names.get(lane.participant.id) ?? lane.participant.name;
@@ -149,6 +157,15 @@ function buildFeed(lanes: Lane[], rooms: Room[], names: Map<string, string>) {
         for (const t of lane.leaves) feed.push({ t, text: `${name} left`, color: COLORS.red });
         for (const s of lane.muted) if (s.start > 0) feed.push({ t: s.start, text: `${name} muted`, color: COLORS.muted });
         for (const s of lane.deafened) if (s.start > 0) feed.push({ t: s.start, text: `${name} deafened`, color: COLORS.muted });
+        for (const s of lane.streaming) {
+            if (s.start > 0) feed.push({ t: s.start, text: `${name} started sharing their screen`, color: COLORS.red });
+            if (s.end < replayEnd) feed.push({ t: s.end, text: `${name} stopped sharing`, color: COLORS.subtle });
+        }
+        for (const play of lane.soundboard) feed.push({ t: play.t, text: `${name} played ${play.emoji ?? "🔊"} ${play.name}`, color: COLORS.accent });
+        for (const s of lane.watched) {
+            if (s.start > 0) feed.push({ t: s.start, text: `You started watching ${name}`, color: COLORS.screen });
+            if (s.end < replayEnd) feed.push({ t: s.end, text: `You stopped watching ${name}`, color: COLORS.subtle });
+        }
     }
     for (const room of rooms.slice(1)) feed.push({ t: room.t, text: `Moved to ${room.channelName}`, color: COLORS.accent });
     return feed.sort((a, b) => a.t - b.t);
@@ -174,7 +191,7 @@ export async function exportVideo(options: ExportOptions): Promise<ExportResult>
 
     const icons = { micOff: new Path2D(MIC_OFF_PATH), deafen: new Path2D(DEAFEN_PATH), voice: new Path2D(VOICE_CHANNEL_PATH) };
     const activity = mergeSegments(lanes.flatMap(l => l.speaking), 0);
-    const feed = buildFeed(lanes, rooms, names);
+    const feed = buildFeed(lanes, rooms, names, meta.durationMs);
     // Time out of voice is cut from the audio, so the wall clock jumps forward at each gap
     const wallClock = (t: number) => meta.startedAt + t + gaps.filter(g => g.t <= t).reduce((sum, g) => sum + g.durationMs, 0);
     const clockFormat = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit", second: "2-digit" });
@@ -243,22 +260,53 @@ export async function exportVideo(options: ExportOptions): Promise<ExportResult>
             const y = top + Math.floor(i / columns) * (tileH + gap);
             const { id } = lane.participant;
             const talking = isInside(lane.speaking, t);
+            const screenAudio = isInside(lane.screenAudio, t);
+            const live = isInside(lane.streaming, t);
             const name = (names.get(id) ?? lane.participant.name) + (lane.isSelf ? " (you)" : "");
 
             ctx.save();
             roundRect(ctx, x, y, tileW, tileH, 16);
             ctx.fillStyle = COLORS.panel;
-            if (talking) {
-                ctx.shadowColor = "rgba(35, 165, 90, 0.55)";
+            // Green when they talk, purple while only their screen share makes sound
+            const glow = talking ? COLORS.green : screenAudio ? COLORS.screen : null;
+            if (glow) {
+                ctx.shadowColor = glow;
                 ctx.shadowBlur = 24;
             }
             ctx.fill();
             ctx.restore();
-            if (talking) {
+            if (glow) {
                 roundRect(ctx, x + 1.5, y + 1.5, tileW - 3, tileH - 3, 15);
-                ctx.strokeStyle = COLORS.green;
+                ctx.strokeStyle = glow;
                 ctx.lineWidth = 3;
                 ctx.stroke();
+            }
+            if (live) {
+                ctx.font = `800 13px ${FONT}`;
+                const liveWidth = ctx.measureText("LIVE").width + 16;
+                roundRect(ctx, x + 10, y + 10, liveWidth, 22, 6);
+                ctx.fillStyle = COLORS.red;
+                ctx.fill();
+                ctx.fillStyle = "#fff";
+                ctx.textAlign = "center";
+                ctx.fillText("LIVE", x + 10 + liveWidth / 2, y + 26);
+            }
+            // The emoji of a soundboard sound stays on the tile while the sound plays
+            const sound = lane.soundboard.findLast(p => t >= p.t && t < p.t + (options.soundDurations[p.soundId] ?? DEFAULT_SOUND_MS));
+            if (sound) {
+                ctx.font = `${Math.round(Math.min(34, tileH * 0.16))}px "Segoe UI Emoji", "Noto Color Emoji", ${FONT}`;
+                ctx.textAlign = "right";
+                ctx.fillText(sound.emoji ?? "🔊", x + tileW - 12, y + tileH - 14);
+            }
+            if (screenAudio) {
+                const size = 28;
+                const sx = x + 10;
+                const sy = y + tileH - size - 10;
+                ctx.beginPath();
+                ctx.arc(sx + size / 2, sy + size / 2, size / 2, 0, Math.PI * 2);
+                ctx.fillStyle = "rgba(0, 0, 0, 0.55)";
+                ctx.fill();
+                drawIcon(ctx, icons.voice, sx + 6, sy + 6, size - 12, COLORS.screen);
             }
 
             const size = Math.min(tileH * 0.5, 120);
@@ -390,7 +438,7 @@ export async function exportVideo(options: ExportOptions): Promise<ExportResult>
     });
     videoEncoder.configure(videoConfig);
 
-    const times = frameTimes(lanes, rooms, startMs, endMs);
+    const times = frameTimes(lanes, rooms, startMs, endMs, options.soundDurations);
     let nextKey = startMs;
     for (let i = 0; i < times.length; i++) {
         if (signal.aborted || encoderError) break;
@@ -484,16 +532,18 @@ function defaultOpusHead() {
 }
 
 // Applies the viewer's volumes to the exported range. Segments are swept in order, so this stays linear in the audio length
-function mixForExport({ meta, mix, you, lanes, startMs, endMs, volumes, otherSounds }: ExportOptions) {
+function mixForExport({ meta, mix, you, lanes, startMs, endMs, volumes, otherSounds, soundDurations }: ExportOptions) {
     const from = Math.round(startMs * SAMPLE_RATE / 1000);
     const to = Math.min(mix.length, Math.round(endMs * SAMPLE_RATE / 1000));
     const out = new Float32Array(Math.max(0, to - from));
 
-    const speech = lanes.filter(l => !l.isSelf).map(l => ({
-        volume: (volumes[l.participant.id] ?? 100) / 100,
-        segments: l.speaking.map(s => ({ start: s.start - 250, end: s.end + 300 })) as Segment[],
-        index: 0
-    }));
+    // Each person's voice and their screen share audio are separate sources with their own volume
+    const widen = (segments: Segment[]) => segments.map(s => ({ start: s.start - 250, end: s.end + 300 }));
+    const speech = lanes.filter(l => !l.isSelf).flatMap(l => [
+        { volume: (volumes[l.participant.id] ?? 100) / 100, segments: widen(l.speaking), index: 0 },
+        { volume: (volumes[screenKey(l.participant.id)] ?? 100) / 100, segments: widen(l.screenAudio), index: 0 }
+    ]);
+    speech.push({ volume: (volumes[SOUNDBOARD_KEY] ?? 100) / 100, segments: soundboardSegments(lanes, soundDurations, DEFAULT_SOUND_MS), index: 0 });
     const self = lanes.find(l => l.isSelf);
     const youVolume = self ? (volumes[self.participant.id] ?? 100) / 100 : 1;
     const otherVolume = otherSounds / 100;
