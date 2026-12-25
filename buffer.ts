@@ -1,0 +1,343 @@
+/*
+ * VoiceTimeMachine, a Vencord plugin
+ * Copyright (c) 2026 N3K4A
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
+
+// Main process only: imported by native.ts and spool.ts, never by the renderer
+
+import { existsSync } from "fs";
+import { mkdir, writeFile } from "fs/promises";
+import { basename, join } from "path";
+
+import type { Participant, ReplayConfig, ReplayEvent, ReplayMeta, Room } from "./types";
+
+export const SAMPLE_RATE = 48000;
+export const DATA_FOLDER = ".replay-data";
+export const WAV_HEADER_SIZE = 44;
+// Packets closer than this to the expected position are treated as contiguous, which hides timestamp jitter
+const CONTIGUOUS_TOLERANCE_MS = 15;
+const SILENCE_THRESHOLD = 48;
+const SILENCE_PADDING_MS = 250;
+// Output latency means the viewer's audio reaches the capture a little after play and keeps coming briefly after pause
+const VIEWER_PAD_BEFORE_MS = 100;
+const VIEWER_PAD_AFTER_MS = 400;
+
+export interface Chunk {
+    startMs: number;
+    pcm: Int16Array;
+}
+
+interface Range {
+    start: number;
+    end: number;
+}
+
+export interface OpenRange {
+    start: number;
+    end: number | null;
+}
+
+export interface BufferState {
+    loopback: Chunk[];
+    mic: Chunk[];
+    events: ReplayEvent[];
+    // Latest event per user and type that was trimmed from the buffer, so the state at the start of a replay is still known
+    baseline: Map<string, ReplayEvent>;
+    // When capture was running. Time between ranges was spent out of voice and is cut from saved replays
+    recorded: OpenRange[];
+    // When the replay viewer was playing. Its audio is in the loopback capture and gets silenced
+    viewerPlayback: OpenRange[];
+    rooms: Room[];
+}
+
+export const createBufferState = (): BufferState => ({
+    loopback: [], mic: [], events: [], baseline: new Map(), recorded: [], viewerPlayback: [], rooms: []
+});
+
+export const msToFrames = (ms: number) => Math.round(ms * SAMPLE_RATE / 1000);
+export const framesToMs = (frames: number) => frames * 1000 / SAMPLE_RATE;
+export const chunkEnd = (chunk: Chunk) => chunk.startMs + framesToMs(chunk.pcm.length);
+const eventKey = (event: ReplayEvent) => `${event.type}:${event.userId}`;
+const closeRanges = (ranges: OpenRange[], end: number): Range[] =>
+    ranges.map(r => ({ start: r.start, end: r.end ?? end })).filter(r => r.end > r.start);
+
+function trimChunks(chunks: Chunk[], cutoff: number) {
+    let drop = 0;
+    while (drop < chunks.length && chunkEnd(chunks[drop]) < cutoff) drop++;
+    if (drop) chunks.splice(0, drop);
+}
+
+export function trimState(state: BufferState, cutoff: number) {
+    trimChunks(state.loopback, cutoff);
+    trimChunks(state.mic, cutoff);
+
+    let drop = 0;
+    while (drop < state.events.length && state.events[drop].t < cutoff) {
+        state.baseline.set(eventKey(state.events[drop]), state.events[drop]);
+        drop++;
+    }
+    if (drop) state.events.splice(0, drop);
+
+    for (const key of ["recorded", "viewerPlayback"] as const) {
+        state[key] = state[key].filter(r => r.end == null || r.end >= cutoff);
+        if (state[key][0] && state[key][0].start < cutoff) state[key][0].start = cutoff;
+    }
+
+    // Keep the room that was active at the cutoff so the oldest audio still has a name
+    let lastBefore = -1;
+    for (let i = 0; i < state.rooms.length && state.rooms[i].t < cutoff; i++) lastBefore = i;
+    if (lastBefore > 0) state.rooms.splice(0, lastBefore);
+}
+
+export function bufferedMs(state: BufferState, end: number, maxMs: number) {
+    return closeRanges(state.recorded, end)
+        .reduce((sum, r) => sum + Math.max(0, Math.min(r.end, end) - Math.max(r.start, end - maxMs)), 0);
+}
+
+export function lastRecordedEnd(state: BufferState) {
+    const last = state.recorded[state.recorded.length - 1];
+    return last ? last.end ?? Date.now() : 0;
+}
+
+// Places chunks on a timeline of the given length. Gaps become silence and slightly jittered chunks are laid back to back
+function renderTrack(chunks: Chunk[], startMs: number, frames: number) {
+    const track = new Int16Array(frames);
+    let cursor = -Infinity;
+    let cursorFrame = 0;
+
+    for (const chunk of chunks) {
+        let offset = Math.abs(chunk.startMs - cursor) <= CONTIGUOUS_TOLERANCE_MS
+            ? cursorFrame
+            : msToFrames(chunk.startMs - startMs);
+
+        let source = chunk.pcm;
+        if (offset < 0) {
+            source = source.subarray(-offset);
+            offset = 0;
+        }
+        if (offset < frames && source.length) {
+            track.set(source.subarray(0, frames - offset), offset);
+        }
+
+        cursorFrame = offset + source.length;
+        cursor = chunkEnd(chunk);
+    }
+
+    return track;
+}
+
+function mix(loopback: Int16Array, mic: Int16Array | null, micGain: number) {
+    if (!mic || micGain === 0) return loopback;
+
+    const out = new Int16Array(loopback.length);
+    for (let i = 0; i < out.length; i++) {
+        const value = loopback[i] + mic[i] * micGain;
+        out[i] = value > 32767 ? 32767 : value < -32768 ? -32768 : value;
+    }
+    return out;
+}
+
+function silenceBounds(pcm: Int16Array): [number, number] | null {
+    let first = 0;
+    while (first < pcm.length && Math.abs(pcm[first]) < SILENCE_THRESHOLD) first++;
+    if (first === pcm.length) return null;
+
+    let last = pcm.length - 1;
+    while (last > first && Math.abs(pcm[last]) < SILENCE_THRESHOLD) last--;
+
+    const padding = msToFrames(SILENCE_PADDING_MS);
+    return [Math.max(0, first - padding), Math.min(pcm.length, last + 1 + padding)];
+}
+
+export function encodeWav(pcm: Int16Array) {
+    const dataSize = pcm.length * 2;
+    const header = Buffer.alloc(WAV_HEADER_SIZE);
+    header.write("RIFF", 0);
+    header.writeUInt32LE(36 + dataSize, 4);
+    header.write("WAVE", 8);
+    header.write("fmt ", 12);
+    header.writeUInt32LE(16, 16);
+    header.writeUInt16LE(1, 20);
+    header.writeUInt16LE(1, 22);
+    header.writeUInt32LE(SAMPLE_RATE, 24);
+    header.writeUInt32LE(SAMPLE_RATE * 2, 28);
+    header.writeUInt16LE(2, 32);
+    header.writeUInt16LE(16, 34);
+    header.write("data", 36);
+    header.writeUInt32LE(dataSize, 40);
+    return Buffer.concat([header, Buffer.from(pcm.buffer, pcm.byteOffset, dataSize)]);
+}
+
+function formatDate(date: Date) {
+    const pad = (n: number) => String(n).padStart(2, "0");
+    return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}-${pad(date.getMinutes())}-${pad(date.getSeconds())}`;
+}
+
+const sanitize = (name: string) => name.replace(/[<>:"/\\|?*\x00-\x1f]/g, "").replace(/\s+/g, " ").trim().slice(0, 120) || "Voice";
+
+// "Server - Room", or "Server - Room + Other Room" when a replay spans several rooms
+export function roomsLabel(rooms: { guildName: string; channelName: string; }[]) {
+    if (!rooms.length) return "Voice";
+
+    const names: string[] = [];
+    let lastGuild: string | null = null;
+    for (const room of rooms) {
+        names.push(room.guildName && room.guildName !== lastGuild ? `${room.guildName} - ${room.channelName}` : room.channelName);
+        lastGuild = room.guildName;
+    }
+    return names.length > 3 ? `${names[0]} + ${names.length - 1} more` : names.join(" + ");
+}
+
+export function replayPaths(folder: string, id: string) {
+    // Ids come from the renderer, so never let them point outside the replay folder
+    if (!id || basename(id) !== id || id.startsWith(".")) throw new Error("Invalid replay id");
+    const data = join(folder, DATA_FOLDER, id);
+    return { wav: join(folder, `${id}.wav`), data, meta: join(data, "meta.json"), you: join(data, "you.wav") };
+}
+
+export interface SaveOptions {
+    config: ReplayConfig;
+    folder: string;
+    participants: Map<string, Participant>;
+    // Newest moment to save. Now while capturing, otherwise when capture stopped
+    endMs: number;
+    seconds?: number;
+    recovered?: boolean;
+}
+
+export type SaveOutput =
+    | { ok: true; replayId: string; path: string; seconds: number; }
+    | { ok: false; error: string; };
+
+export async function saveState(state: BufferState, { config, folder, participants, endMs, seconds, recovered }: SaveOptions): Promise<SaveOutput> {
+    const ranges = closeRanges(state.recorded, endMs).filter(r => r.start < endMs).map(r => ({ start: r.start, end: Math.min(r.end, endMs) }));
+    if (!ranges.length) return { ok: false, error: "Nothing has been recorded yet. Join a voice channel first." };
+
+    // Walk back from the newest audio until the wanted length is collected. Time spent out of voice does not count
+    const wantedMs = Math.min(seconds ?? config.maxSeconds, config.maxSeconds) * 1000;
+    const pieces: Range[] = [];
+    let remaining = wantedMs;
+    for (let i = ranges.length - 1; i >= 0 && remaining > 0; i--) {
+        const take = Math.min(ranges[i].end - ranges[i].start, remaining);
+        pieces.unshift({ start: ranges[i].end - take, end: ranges[i].end });
+        remaining -= take;
+    }
+
+    const pieceFrames = pieces.map(p => msToFrames(p.end - p.start));
+    const totalFrames = pieceFrames.reduce((a, b) => a + b, 0);
+    if (totalFrames < SAMPLE_RATE / 2) return { ok: false, error: "Less than half a second is buffered." };
+
+    const viewer = closeRanges(state.viewerPlayback, endMs)
+        .map(r => ({ start: r.start - VIEWER_PAD_BEFORE_MS, end: r.end + VIEWER_PAD_AFTER_MS }));
+
+    // Each recorded piece is rendered on its own and the pieces are laid end to end, which removes the time out of voice
+    const loopback = new Int16Array(totalFrames);
+    let mic: Int16Array | null = null;
+    const offsets: number[] = [];
+    let offset = 0;
+    pieces.forEach((piece, i) => {
+        offsets.push(offset);
+        const inPiece = (chunk: Chunk) => chunkEnd(chunk) > piece.start && chunk.startMs < piece.end;
+
+        const track = renderTrack(state.loopback.filter(inPiece), piece.start, pieceFrames[i]);
+        for (const v of viewer) {
+            const start = Math.max(v.start, piece.start);
+            const end = Math.min(v.end, piece.end);
+            if (end > start) track.fill(0, msToFrames(start - piece.start), msToFrames(end - piece.start));
+        }
+        loopback.set(track, offset);
+
+        const micChunks = state.mic.filter(inPiece);
+        if (micChunks.length) {
+            mic ??= new Int16Array(totalFrames);
+            mic.set(renderTrack(micChunks, piece.start, pieceFrames[i]), offset);
+        }
+        offset += pieceFrames[i];
+    });
+
+    const micGain = config.micVolume / 100;
+    const mixed = mix(loopback, mic, micGain);
+
+    let [from, to] = [0, mixed.length];
+    if (config.trimSilence) {
+        const bounds = silenceBounds(mixed);
+        if (!bounds) return { ok: false, error: `The last ${Math.round(framesToMs(totalFrames) / 1000)} seconds were completely silent.` };
+        [from, to] = bounds;
+    }
+
+    const fromMs = framesToMs(from);
+    const durationMs = Math.round(framesToMs(to - from));
+    // Maps a wall clock time onto the saved audio. Times out of voice snap to where the audio continues
+    const toAudioMs = (t: number) => {
+        for (let i = 0; i < pieces.length; i++) {
+            if (t < pieces[i].start) return framesToMs(offsets[i]);
+            if (t <= pieces[i].end) return framesToMs(offsets[i]) + t - pieces[i].start;
+        }
+        return framesToMs(totalFrames);
+    };
+    const place = (t: number) => Math.round(Math.min(durationMs, Math.max(0, toAudioMs(t) - fromMs)));
+    const first = pieces[0].start;
+    const last = pieces[pieces.length - 1].end;
+
+    const stateAtStart = new Map(state.baseline);
+    for (const event of state.events) {
+        if (event.t > first) break;
+        stateAtStart.set(eventKey(event), event);
+    }
+    const metaEvents: ReplayEvent[] = [
+        ...[...stateAtStart.values()].filter(e => e.type === "voice" ? e.inChannel : e.on).map(e => ({ ...e, t: 0 })),
+        ...state.events.filter(e => e.t > first && e.t <= last).map(e => ({ ...e, t: place(e.t) }))
+    ];
+
+    const roomAtStart = [...state.rooms].reverse().find(r => r.t <= first) ?? state.rooms[0];
+    const rooms: Room[] = [];
+    for (const room of [roomAtStart, ...state.rooms.filter(r => r.t > first && r.t <= last)]) {
+        if (room && rooms[rooms.length - 1]?.channelId !== room.channelId) rooms.push({ ...room, t: rooms.length ? place(room.t) : 0 });
+    }
+
+    const blanked = viewer
+        .flatMap(v => pieces.map(p => ({ start: Math.max(v.start, p.start), end: Math.min(v.end, p.end) })))
+        .filter(r => r.end > r.start)
+        .map(r => ({ start: place(r.start), end: place(r.end) }))
+        .filter(r => r.end > r.start);
+    const gaps = pieces.slice(1).map((piece, i) => ({ t: place(piece.start), durationMs: Math.round(piece.start - pieces[i].end) }));
+
+    const lastRoom = rooms[rooms.length - 1];
+    const baseName = sanitize(`${recovered ? "Recovered - " : ""}${roomsLabel(rooms)} - ${formatDate(new Date(last))}`);
+
+    await mkdir(join(folder, DATA_FOLDER), { recursive: true });
+    let replayId = baseName;
+    for (let n = 2; existsSync(replayPaths(folder, replayId).wav) || existsSync(replayPaths(folder, replayId).data); n++) replayId = `${baseName} (${n})`;
+    const paths = replayPaths(folder, replayId);
+
+    const userIds = new Set(metaEvents.map(e => e.userId));
+    if (mic) userIds.add(config.selfId);
+
+    const meta: ReplayMeta = {
+        version: 1,
+        id: replayId,
+        guildName: lastRoom?.guildName ?? "",
+        channelName: lastRoom?.channelName ?? "Voice",
+        createdAt: last,
+        startedAt: Math.round(first + fromMs),
+        durationMs,
+        hasYou: mic != null,
+        micGain,
+        selfId: config.selfId,
+        participants: [...userIds].map(id => participants.get(id) ?? { id, name: "Unknown user", username: id, avatar: null }),
+        events: metaEvents,
+        blanked,
+        rooms,
+        // Capture restarts within a second (settings changes, quick reconnects) are not worth a marker
+        gaps: gaps.filter(g => g.durationMs >= 1000),
+        recovered
+    };
+
+    await writeFile(paths.wav, encodeWav(mixed.subarray(from, to)), { flag: "wx" });
+    await mkdir(paths.data, { recursive: true });
+    if (mic) await writeFile(paths.you, encodeWav((mic as Int16Array).subarray(from, to)));
+    await writeFile(paths.meta, JSON.stringify(meta));
+
+    return { ok: true, replayId, path: paths.wav, seconds: Math.round(durationMs / 1000) };
+}
