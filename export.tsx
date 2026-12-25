@@ -34,22 +34,19 @@ interface QualityChoice {
 
 const PRESETS: { label: string; hint: string; choice: QualityChoice; }[] = [
     { label: "Light", hint: "480p, smallest file", choice: { height: 480, fps: 10, audio: null } },
-    { label: "Standard", hint: "720p, fits your upload limit", choice: { height: 720, fps: 10, audio: null } },
+    { label: "Standard", hint: "720p, sharp and small", choice: { height: 720, fps: 10, audio: null } },
     { label: "High", hint: "1080p, smoother, clearer audio", choice: { height: 1080, fps: 20, audio: 96_000 } },
     { label: "Best", hint: "1080p, 30 fps, best audio", choice: { height: 1080, fps: 30, audio: 128_000 } }
 ];
 const RESOLUTIONS: QualityChoice["height"][] = [480, 720, 1080];
 const SMOOTHNESS = [10, 20, 30];
 const AUDIO = [null, 32_000, 64_000, 96_000, 128_000];
-const BASE_VIDEO_BITRATE: Record<number, number> = { 480: 150_000, 720: 250_000, 1080: 550_000 };
+// Low enough that text and gradients stay clean at every resolution; the resolution is what makes files smaller
+const QUANTIZER = 20;
+// What a room usually costs per second at that quality, only for the size estimate
+const TYPICAL_VIDEO_BITRATE: Record<number, number> = { 480: 30_000, 720: 60_000, 1080: 120_000 };
 
-// More frames need more bits to stay as sharp
-const toQuality = ({ height, fps, audio }: QualityChoice): VideoQuality => ({
-    height,
-    fps,
-    videoBitrate: Math.round(BASE_VIDEO_BITRATE[height] * (1 + (fps - 10) / 25)),
-    audioBitrate: audio
-});
+const toQuality = ({ height, fps, audio }: QualityChoice): VideoQuality => ({ height, fps, quantizer: QUANTIZER, audioBitrate: audio });
 const sameChoice = (a: QualityChoice, b: QualityChoice) => a.height === b.height && a.fps === b.fps && a.audio === b.audio;
 
 function Choices<T>({ label, options, value, render, onChange }: { label: string; options: T[]; value: T | null; render(option: T): string; onChange(option: T): void; }) {
@@ -126,10 +123,10 @@ function ExportModal({ modalProps, request }: { modalProps: any; request: Export
     const endMs = parseTime(to);
     const rangeValid = startMs != null && endMs != null && endMs - startMs >= 1000 && endMs <= meta.durationMs + 999;
 
-    // Video only spends its bitrate when the picture changes, so this is a ceiling and most videos come out far smaller
+    // Video is kept at one quality, so its size follows how much happens on screen; more fps adds frames while people talk
     const seconds = rangeValid ? (Math.min(endMs!, meta.durationMs) - startMs!) / 1000 : 0;
     const quality = toQuality(choice);
-    const maxMb = seconds * (quality.videoBitrate + (quality.audioBitrate ?? 64_000)) / 8 / MB;
+    const typicalMb = seconds * (TYPICAL_VIDEO_BITRATE[choice.height] * (1 + (choice.fps - 10) / 40) + (quality.audioBitrate ?? 64_000)) / 8 / MB;
     const audioMb = quality.audioBitrate ? seconds * quality.audioBitrate / 8 / MB : 0;
 
     // Closing the dialog stops a running export
@@ -196,10 +193,10 @@ function ExportModal({ modalProps, request }: { modalProps: any; request: Export
                             <Choices label="Audio" options={AUDIO} value={choice.audio} render={a => a ? `${a / 1000} kbps` : "Auto"} onChange={audio => pickChoice({ ...choice, audio })} />
                             {rangeValid && (
                                 <div className={cl("quality-estimate")}>
-                                    At most about {maxMb < 1 ? maxMb.toFixed(1) : Math.round(maxMb)} MB. Quiet moments take almost no space, so it usually comes out much smaller.
+                                    Usually about {typicalMb < 1 ? typicalMb.toFixed(1) : Math.round(typicalMb)} MB. Quiet moments take almost no space; lots of talking, chat pictures or crowds make it bigger.
                                     {audioMb > limitMb * BUDGET_SHARE
                                         ? <b className={cl("quality-warning")}> The audio alone is over your {limitMb} MB upload limit, so you can save it but not send it.</b>
-                                        : maxMb > limitMb * BUDGET_SHARE && <span className={cl("quality-warning")}> It may go over your {limitMb} MB upload limit; you can still save it.</span>}
+                                        : typicalMb > limitMb * BUDGET_SHARE && <span className={cl("quality-warning")}> It may go over your {limitMb} MB upload limit; you can still save it.</span>}
                                 </div>
                             )}
                         </div>
