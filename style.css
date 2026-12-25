@@ -37,9 +37,19 @@
 
 .vc-vr-layout {
     display: grid;
-    grid-template-columns: 220px minmax(0, 1fr);
+    grid-template-columns: 256px minmax(0, 1fr);
     gap: 16px;
     height: min(70vh, 660px);
+}
+
+/* Discord only styles its own scroll areas, so these would get the white scrollbar of the browser */
+.vc-vr-list,
+.vc-vr-lanes,
+.vc-vr-suggestions,
+.vc-vr-targets,
+.vc-vr-chat-list {
+    scrollbar-width: thin;
+    scrollbar-color: var(--scrollbar-thin-thumb) transparent;
 }
 
 /* Replay list */
