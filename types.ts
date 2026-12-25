@@ -46,6 +46,10 @@ export interface ReplayConfig {
     channelName: string;
     guildIcon: string | null;
     selfId: string;
+    // 0 turns automatic saving off
+    autoSaveMinutes: number;
+    // 0 keeps automatic saves forever
+    autoDeleteDays: number;
 }
 
 export interface ReplayMeta {
@@ -69,6 +73,8 @@ export interface ReplayMeta {
     // Points where you were out of voice. That time is cut from the audio, so `t` is where the audio continues
     gaps?: { t: number; durationMs: number; }[];
     recovered?: boolean;
+    // Saved by automatic saving rather than by hand. Only these are ever deleted automatically
+    auto?: boolean;
 }
 
 export interface ReplaySummary {
@@ -81,6 +87,7 @@ export interface ReplaySummary {
     durationMs: number;
     participantCount: number;
     recovered: boolean;
+    auto: boolean;
 }
 
 export interface SaveResult {
@@ -106,4 +113,5 @@ export interface ReplayStatus {
     lastSave: SaveResult | null;
     hotkeyError: string | null;
     recovery: RecoveryInfo | null;
+    autoSave: { minutes: number; lastAt: number | null; lastError: string | null; };
 }
