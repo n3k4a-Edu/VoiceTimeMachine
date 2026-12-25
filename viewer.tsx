@@ -716,7 +716,7 @@ function ReplayList({ replays, selected, onSelect }: { replays: ReplaySummary[] 
                     aria-current={replay.id === selected}
                     onClick={() => onSelect(replay.id)}
                 >
-                    <GuildIcon icon={replay.guildIcon} name={replay.guildName || replay.title} size={36} />
+                    <GuildIcon icon={replay.guilds[0]?.icon} name={replay.guilds[0]?.name ?? replay.title} size={36} />
                     <span className={cl("list-text")}>
                         <span className={cl("list-channel")}>
                             {replay.recovered && <span className={cl("badge")}>Recovered</span>}
@@ -731,17 +731,88 @@ function ReplayList({ replays, selected, onSelect }: { replays: ReplaySummary[] 
     );
 }
 
+interface ServerEntry {
+    key: string;
+    name: string;
+    icon: string | null;
+    count: number;
+}
+
+function ServerFilter({ servers, total, filter, onFilter }: { servers: ServerEntry[]; total: number; filter: string | null; onFilter(key: string | null): void; }) {
+    return (
+        <div className={cl("servers")} role="tablist" aria-label="Filter replays by server">
+            <button
+                role="tab"
+                aria-selected={filter == null}
+                className={cl("server", filter == null && "server-selected")}
+                title={`All servers · ${total} replays`}
+                onClick={() => onFilter(null)}
+            >
+                <span className={cl("server-all")}>All</span>
+                <span className={cl("server-count")}>{total}</span>
+            </button>
+            {servers.map(server => (
+                <button
+                    key={server.key}
+                    role="tab"
+                    aria-selected={filter === server.key}
+                    aria-label={server.name}
+                    className={cl("server", filter === server.key && "server-selected")}
+                    title={`${server.name} · ${server.count} ${server.count === 1 ? "replay" : "replays"}`}
+                    onClick={() => onFilter(server.key)}
+                >
+                    <GuildIcon icon={server.icon} name={server.name} size={36} />
+                    <span className={cl("server-count")}>{server.count}</span>
+                </button>
+            ))}
+        </div>
+    );
+}
+
+// Kept across openings of the viewer
+let lastServerFilter: string | null = null;
+
 function ReplayViewer({ modalProps, initialId }: { modalProps: any; initialId?: string; }) {
     const [replays, setReplays] = useState<ReplaySummary[] | null>(null);
     const [selected, setSelected] = useState<string | null>(initialId ?? null);
+    const [filter, setFilter] = useState<string | null>(initialId ? null : lastServerFilter);
 
     const reload = useCallback(async () => {
-        const list = await Native.listReplays();
-        setReplays(list);
-        setSelected(current => current && list.some(r => r.id === current) ? current : list[0]?.id ?? null);
+        setReplays(await Native.listReplays());
     }, []);
 
     useEffect(() => { reload(); }, [reload]);
+
+    const servers = useMemo(() => {
+        const map = new Map<string, ServerEntry>();
+        for (const replay of replays ?? []) {
+            for (const guild of replay.guilds) {
+                const entry = map.get(guild.key) ?? { ...guild, count: 0 };
+                entry.count++;
+                entry.icon ??= guild.icon;
+                map.set(guild.key, entry);
+            }
+        }
+        return [...map.values()].sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
+    }, [replays]);
+
+    // A filter for a server whose replays were all deleted falls back to everything
+    const activeFilter = filter != null && servers.some(s => s.key === filter) ? filter : null;
+    const visible = useMemo(
+        () => replays?.filter(r => activeFilter == null || r.guilds.some(g => g.key === activeFilter)) ?? null,
+        [replays, activeFilter]
+    );
+    const activeServer = servers.find(s => s.key === activeFilter);
+
+    useEffect(() => {
+        if (!visible) return;
+        setSelected(current => current && visible.some(r => r.id === current) ? current : visible[0]?.id ?? null);
+    }, [visible]);
+
+    const chooseFilter = (key: string | null) => {
+        lastServerFilter = key;
+        setFilter(key);
+    };
 
     return (
         <ModalRoot {...modalProps} size={ModalSize.LARGE} className={cl("modal")}>
@@ -756,7 +827,14 @@ function ReplayViewer({ modalProps, initialId }: { modalProps: any; initialId?: 
                     </div>
                 ) : (
                     <div className={cl("layout")}>
-                        <ReplayList replays={replays} selected={selected} onSelect={setSelected} />
+                        <div className={cl("sidebar")}>
+                            {servers.length > 1 && <ServerFilter servers={servers} total={replays?.length ?? 0} filter={activeFilter} onFilter={chooseFilter} />}
+                            <div className={cl("sidebar-title")}>
+                                {activeServer ? activeServer.name : "All servers"}
+                                <span className={cl("sidebar-count")}>{visible?.length ?? 0}</span>
+                            </div>
+                            <ReplayList replays={visible} selected={selected} onSelect={setSelected} />
+                        </div>
                         {selected
                             ? <ReplayLoader key={selected} id={selected} onDeleted={reload} />
                             : <div className={cl("empty")}>Loading…</div>}
