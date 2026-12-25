@@ -580,7 +580,7 @@ function Player({ data, onDeleted }: { data: LoadedReplay; onDeleted(): void; })
                 <div className={cl("player-heading")}>
                     <h2 className={cl("player-title")}>{rooms.map(r => r.channelName).join(" → ")}</h2>
                     <div className={cl("player-sub")}>
-                        {[...new Set(rooms.map(r => r.guildName).filter(Boolean))].join(", ") || "Direct call"} ·{formatDate(meta.createdAt)} · {formatTime(durationMs)} · {lanes.length} {lanes.length === 1 ? "person" : "people"}
+                        {`${formatDate(meta.createdAt)} · ${formatTime(durationMs)} · `}{lanes.length} {lanes.length === 1 ? "person" : "people"}
                     </div>
                 </div>
                 <div className={cl("player-actions")}>
@@ -597,6 +597,8 @@ function Player({ data, onDeleted }: { data: LoadedReplay; onDeleted(): void; })
                     </Button>
                 </div>
             </header>
+
+            <RoomStrip rooms={rooms} />
 
             <div className={cl("transport")}>
                 <button className={cl("play")} onClick={togglePlay} aria-label={playing ? "Pause" : "Play"}>
@@ -714,12 +716,15 @@ function ReplayList({ replays, selected, onSelect }: { replays: ReplaySummary[] 
                     aria-current={replay.id === selected}
                     onClick={() => onSelect(replay.id)}
                 >
-                    <span className={cl("list-channel")}>
-                        {replay.recovered && <span className={cl("badge")}>Recovered</span>}
-                        {replay.title}
+                    <GuildIcon icon={replay.guildIcon} name={replay.guildName || replay.title} size={36} />
+                    <span className={cl("list-text")}>
+                        <span className={cl("list-channel")}>
+                            {replay.recovered && <span className={cl("badge")}>Recovered</span>}
+                            {replay.title}
+                        </span>
+                        <span className={cl("list-guild")}>{replay.guildName || "Direct call"}</span>
+                        <span className={cl("list-meta")}>{formatDate(replay.createdAt)} · {formatTime(replay.durationMs)}</span>
                     </span>
-                    <span className={cl("list-guild")}>{replay.guildName || "Direct call"}</span>
-                    <span className={cl("list-meta")}>{formatDate(replay.createdAt)} · {formatTime(replay.durationMs)}</span>
                 </button>
             ))}
         </nav>
