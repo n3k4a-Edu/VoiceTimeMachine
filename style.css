@@ -1,0 +1,565 @@
+.vc-vr-modal {
+    width: min(1080px, 94vw);
+    max-width: none;
+    max-height: 88vh;
+}
+
+.vc-vr-title {
+    margin: 0;
+    flex: 1;
+    font-size: 20px;
+    font-weight: 600;
+    color: var(--text-strong);
+}
+
+.vc-vr-content {
+    padding: 0 16px 16px;
+    overflow: hidden;
+}
+
+.vc-vr-layout {
+    display: grid;
+    grid-template-columns: 220px minmax(0, 1fr);
+    gap: 16px;
+    height: min(70vh, 660px);
+}
+
+/* Replay list */
+
+.vc-vr-list {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    overflow-y: auto;
+    padding-right: 12px;
+    border-right: 1px solid var(--border-subtle);
+}
+
+.vc-vr-list-item {
+    display: grid;
+    gap: 2px;
+    min-height: 44px;
+    padding: 8px 10px;
+    border: none;
+    border-radius: 8px;
+    background: transparent;
+    text-align: left;
+    cursor: pointer;
+    transition: background-color 120ms ease;
+}
+
+.vc-vr-list-item:hover {
+    background: var(--background-mod-subtle);
+}
+
+.vc-vr-list-item-selected,
+.vc-vr-list-item-selected:hover {
+    background: var(--background-mod-normal);
+}
+
+.vc-vr-list-channel {
+    overflow: hidden;
+    font-size: 14px;
+    font-weight: 600;
+    color: var(--text-strong);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.vc-vr-list-guild,
+.vc-vr-list-meta {
+    overflow: hidden;
+    font-size: 12px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.vc-vr-list-guild {
+    color: var(--text-muted);
+}
+
+.vc-vr-list-meta {
+    color: var(--text-subtle);
+    font-variant-numeric: tabular-nums;
+}
+
+/* Player */
+
+.vc-vr-player {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    min-width: 0;
+    min-height: 0;
+    outline: none;
+}
+
+.vc-vr-player-head {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 12px;
+}
+
+.vc-vr-player-heading {
+    min-width: 0;
+}
+
+.vc-vr-player-title {
+    margin: 0;
+    overflow: hidden;
+    font-size: 18px;
+    font-weight: 600;
+    color: var(--text-strong);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.vc-vr-player-sub {
+    margin-top: 2px;
+    font-size: 13px;
+    color: var(--text-muted);
+}
+
+.vc-vr-player-actions {
+    display: flex;
+    flex-shrink: 0;
+    gap: 8px;
+}
+
+.vc-vr-player-actions button {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+}
+
+.vc-vr-transport {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 10px 14px;
+    border: 1px solid var(--border-subtle);
+    border-radius: 12px;
+    background: var(--background-base-lower);
+}
+
+.vc-vr-play {
+    display: grid;
+    flex-shrink: 0;
+    place-items: center;
+    width: 40px;
+    height: 40px;
+    border: none;
+    border-radius: 50%;
+    background: var(--brand-500);
+    color: #fff;
+    cursor: pointer;
+    transition: filter 120ms ease, transform 80ms ease;
+}
+
+.vc-vr-play:hover {
+    filter: brightness(1.1);
+}
+
+.vc-vr-play:active {
+    transform: scale(0.95);
+}
+
+.vc-vr-time {
+    min-width: 92px;
+    font-size: 14px;
+    color: var(--text-default);
+    font-variant-numeric: tabular-nums;
+}
+
+.vc-vr-time-total {
+    color: var(--text-muted);
+}
+
+.vc-vr-seek {
+    position: relative;
+    flex: 1;
+    height: 24px;
+    border-radius: 4px;
+    cursor: pointer;
+    touch-action: none;
+}
+
+.vc-vr-seek-rail {
+    position: absolute;
+    top: 50%;
+    right: 0;
+    left: 0;
+    height: 6px;
+    overflow: hidden;
+    border-radius: 3px;
+    background: var(--background-mod-strong);
+    transform: translateY(-50%);
+}
+
+.vc-vr-seek-fill {
+    width: calc(var(--vr-progress, 0) * 100%);
+    height: 100%;
+    background: var(--brand-500);
+}
+
+.vc-vr-seek-thumb {
+    position: absolute;
+    top: 50%;
+    left: calc(var(--vr-progress, 0) * 100%);
+    width: 14px;
+    height: 14px;
+    border-radius: 50%;
+    background: #fff;
+    box-shadow: 0 1px 3px rgb(0 0 0 / 40%);
+    transform: translate(-50%, -50%);
+    pointer-events: none;
+}
+
+.vc-vr-tracks {
+    display: flex;
+    flex-shrink: 0;
+    gap: 12px;
+}
+
+.vc-vr-track-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 13px;
+    color: var(--text-default);
+    cursor: pointer;
+}
+
+.vc-vr-track-toggle-disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+}
+
+.vc-vr-now {
+    min-height: 18px;
+    font-size: 13px;
+    color: var(--text-muted);
+}
+
+.vc-vr-now b {
+    color: var(--text-strong);
+}
+
+/* Timeline */
+
+.vc-vr-timeline {
+    --vr-info-width: 270px;
+
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    min-height: 0;
+    overflow: hidden;
+    border: 1px solid var(--border-subtle);
+    border-radius: 12px;
+    background: var(--background-base-lower);
+}
+
+.vc-vr-axis,
+.vc-vr-lane {
+    display: grid;
+    grid-template-columns: var(--vr-info-width) minmax(0, 1fr);
+}
+
+.vc-vr-axis {
+    height: 24px;
+    border-bottom: 1px solid var(--border-subtle);
+}
+
+.vc-vr-axis-spacer {
+    border-right: 1px solid var(--border-subtle);
+}
+
+.vc-vr-axis-track {
+    position: relative;
+    margin-right: 12px;
+}
+
+.vc-vr-tick {
+    position: absolute;
+    top: 0;
+    height: 100%;
+    padding: 4px 0 0 4px;
+    border-left: 1px solid var(--border-subtle);
+    font-size: 11px;
+    color: var(--text-subtle);
+    font-variant-numeric: tabular-nums;
+}
+
+.vc-vr-lanes {
+    flex: 1;
+    overflow-y: auto;
+}
+
+.vc-vr-lane {
+    min-height: 54px;
+    border-bottom: 1px solid var(--border-subtle);
+}
+
+.vc-vr-lane:last-child {
+    border-bottom: none;
+}
+
+.vc-vr-lane-solo {
+    background: var(--background-mod-subtle);
+}
+
+.vc-vr-lane-info {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-width: 0;
+    padding: 8px 10px;
+    border-right: 1px solid var(--border-subtle);
+}
+
+.vc-vr-lane-absent .vc-vr-avatar,
+.vc-vr-lane-absent .vc-vr-lane-names {
+    opacity: 0.5;
+}
+
+.vc-vr-avatar {
+    flex-shrink: 0;
+    width: 32px;
+    height: 32px;
+    border-radius: 50%;
+    object-fit: cover;
+    box-shadow: 0 0 0 2px transparent;
+    transition: box-shadow 120ms ease;
+}
+
+.vc-vr-avatar-fallback {
+    display: grid;
+    place-items: center;
+    background: var(--background-mod-strong);
+    font-size: 14px;
+    font-weight: 600;
+    color: var(--text-strong);
+}
+
+.vc-vr-avatar-talking {
+    box-shadow: 0 0 0 2px var(--background-base-lower), 0 0 0 4px var(--status-positive);
+}
+
+.vc-vr-lane-names {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    min-width: 0;
+}
+
+.vc-vr-lane-name {
+    overflow: hidden;
+    font-size: 14px;
+    font-weight: 500;
+    color: var(--text-strong);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.vc-vr-lane-you {
+    margin-left: 6px;
+    padding: 1px 5px;
+    border-radius: 4px;
+    background: var(--brand-500);
+    font-size: 10px;
+    font-weight: 600;
+    color: #fff;
+    text-transform: uppercase;
+    vertical-align: 1px;
+}
+
+.vc-vr-lane-sub {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 12px;
+    color: var(--text-muted);
+}
+
+.vc-vr-solo {
+    flex-shrink: 0;
+    height: 28px;
+    padding: 0 10px;
+    border: 1px solid var(--border-subtle);
+    border-radius: 6px;
+    background: transparent;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--text-default);
+    cursor: pointer;
+    transition: background-color 120ms ease;
+}
+
+.vc-vr-solo:hover:not(:disabled) {
+    background: var(--background-mod-normal);
+}
+
+.vc-vr-solo[aria-pressed="true"] {
+    border-color: transparent;
+    background: var(--brand-500);
+    color: #fff;
+}
+
+.vc-vr-solo:disabled {
+    opacity: 0.4;
+    cursor: not-allowed;
+}
+
+.vc-vr-track {
+    position: relative;
+    margin-right: 12px;
+    cursor: pointer;
+}
+
+.vc-vr-band-present {
+    position: absolute;
+    top: 50%;
+    height: 2px;
+    background: var(--background-mod-strong);
+    transform: translateY(-50%);
+}
+
+.vc-vr-band-muted,
+.vc-vr-band-deafened,
+.vc-vr-swatch-muted,
+.vc-vr-swatch-deafened {
+    background: repeating-linear-gradient(-45deg, var(--vr-hatch) 0 3px, transparent 3px 7px);
+}
+
+.vc-vr-band-muted,
+.vc-vr-band-deafened {
+    position: absolute;
+    top: 10px;
+    bottom: 10px;
+    border-radius: 4px;
+}
+
+.vc-vr-band-muted,
+.vc-vr-swatch-muted {
+    --vr-hatch: var(--background-mod-strong);
+}
+
+.vc-vr-band-deafened,
+.vc-vr-swatch-deafened {
+    --vr-hatch: color-mix(in srgb, var(--status-danger) 45%, transparent);
+}
+
+.vc-vr-speech {
+    position: absolute;
+    top: 16px;
+    bottom: 16px;
+    min-width: 3px;
+    border-radius: 4px;
+    background: var(--status-positive);
+}
+
+.vc-vr-overlap {
+    position: absolute;
+    top: 10px;
+    height: 4px;
+    min-width: 3px;
+    border-radius: 2px;
+    background: var(--status-warning);
+}
+
+.vc-vr-marker {
+    position: absolute;
+    top: 2px;
+    display: grid;
+    transform: translateX(-50%);
+    pointer-events: auto;
+}
+
+.vc-vr-marker-join {
+    color: var(--status-positive);
+}
+
+.vc-vr-marker-leave {
+    color: var(--status-danger);
+}
+
+.vc-vr-playhead {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: calc(var(--vr-progress, 0) * 100%);
+    width: 2px;
+    background: var(--text-strong);
+    opacity: 0.8;
+    transform: translateX(-1px);
+    pointer-events: none;
+}
+
+.vc-vr-legend {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px 16px;
+    padding: 8px 12px;
+    border-top: 1px solid var(--border-subtle);
+    font-size: 12px;
+    color: var(--text-muted);
+}
+
+.vc-vr-legend span {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+}
+
+.vc-vr-swatch {
+    display: inline-block;
+    width: 16px;
+    height: 8px;
+    border-radius: 3px;
+}
+
+.vc-vr-swatch-speech {
+    background: var(--status-positive);
+}
+
+.vc-vr-swatch-overlap {
+    background: var(--status-warning);
+}
+
+.vc-vr-legend-keys {
+    margin-left: auto;
+    color: var(--text-subtle);
+}
+
+.vc-vr-empty {
+    display: grid;
+    place-items: center;
+    padding: 32px;
+    font-size: 14px;
+    color: var(--text-muted);
+    text-align: center;
+}
+
+.vc-vr-empty-large {
+    min-height: 240px;
+}
+
+.vc-vr-list-item:focus-visible,
+.vc-vr-play:focus-visible,
+.vc-vr-seek:focus-visible,
+.vc-vr-solo:focus-visible {
+    outline: 2px solid var(--border-focus);
+    outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .vc-vr-avatar,
+    .vc-vr-play,
+    .vc-vr-solo,
+    .vc-vr-list-item {
+        transition: none;
+    }
+}
