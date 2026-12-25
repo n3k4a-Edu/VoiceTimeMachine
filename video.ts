@@ -55,8 +55,162 @@ const COLORS = {
     green: "#23a55a",
     red: "#f23f43",
     accent: "#5865f2",
-    screen: "#9b59f2"
+    screen: "#9b59f2",
+    ringGap: "#1e1f22",
+    track: "rgba(255, 255, 255, 0.12)"
 };
+
+type Colors = typeof COLORS;
+
+interface Theme {
+    colors: Colors;
+    gradient: { angle: number; stops: { color: string; at: number; }[]; } | null;
+}
+
+// How much of a Nitro theme's base color covers its gradient: enough to keep text readable, little enough to keep the colors
+const THEME_VEIL = 0.55;
+const SIDE_ANGLES: Record<string, number> = {
+    "top": 0, "right": 90, "bottom": 180, "left": 270,
+    "top right": 45, "right top": 45, "bottom right": 135, "right bottom": 135,
+    "bottom left": 225, "left bottom": 225, "top left": 315, "left top": 315
+};
+
+// Splits on commas that are not inside parentheses
+function splitTopLevel(value: string) {
+    const parts: string[] = [];
+    let depth = 0;
+    let start = 0;
+    for (let i = 0; i < value.length; i++) {
+        if (value[i] === "(") depth++;
+        else if (value[i] === ")") depth--;
+        else if (value[i] === "," && !depth) {
+            parts.push(value.slice(start, i).trim());
+            start = i + 1;
+        }
+    }
+    parts.push(value.slice(start).trim());
+    return parts;
+}
+
+function parseAngle(value: string) {
+    if (value.startsWith("to ")) return SIDE_ANGLES[value.slice(3)] ?? 180;
+    const n = parseFloat(value);
+    if (value.endsWith("turn")) return n * 360;
+    if (value.endsWith("grad")) return n * 0.9;
+    if (value.endsWith("rad")) return n * 180 / Math.PI;
+    return n;
+}
+
+// Reads the first linear-gradient of a computed background-image, which is what Discord's Nitro themes use
+function parseLinearGradient(value: string): Theme["gradient"] {
+    const open = value.indexOf("linear-gradient(");
+    if (open < 0) return null;
+    let depth = 0;
+    let end = -1;
+    for (let i = open + "linear-gradient".length; i < value.length; i++) {
+        if (value[i] === "(") depth++;
+        else if (value[i] === ")" && --depth === 0) {
+            end = i;
+            break;
+        }
+    }
+    if (end < 0) return null;
+
+    const parts = splitTopLevel(value.slice(open + "linear-gradient(".length, end));
+    const angle = /^(-?[\d.]+(deg|turn|grad|rad)|to .+)$/.test(parts[0]) ? parseAngle(parts.shift()!) : 180;
+    const stops = parts.map(part => {
+        const match = /^(.+?)\s+(-?[\d.]+)%$/.exec(part);
+        return match ? { color: match[1], at: parseFloat(match[2]) / 100 as number | null } : { color: part, at: null as number | null };
+    });
+    if (stops.length < 2) return null;
+
+    // Stops without a position spread evenly between their neighbours, and positions never go backwards
+    stops[0].at ??= 0;
+    stops[stops.length - 1].at ??= 1;
+    for (let i = 1; i < stops.length - 1; i++) {
+        if (stops[i].at != null) continue;
+        let next = i;
+        while (stops[next].at == null) next++;
+        const from = stops[i - 1].at!;
+        const to = stops[next].at!;
+        for (let k = i; k < next; k++) stops[k].at = from + (to - from) * (k - i + 1) / (next - i + 1);
+    }
+    let last = 0;
+    return { angle, stops: stops.map(s => ({ color: s.color, at: last = Math.min(1, Math.max(last, s.at!)) })) };
+}
+
+// Reads the Discord theme in use, Nitro gradient themes included, so the video looks like the app.
+// A hidden element resolves Discord's color variables into plain colors the canvas understands
+function readTheme(): Theme {
+    const probe = document.createElement("div");
+    probe.style.display = "none";
+    document.body.appendChild(probe);
+    const check = document.createElement("canvas").getContext("2d")!;
+    const color = (value: string, fallback: string) => {
+        probe.style.color = "";
+        probe.style.color = value;
+        const resolved = getComputedStyle(probe).color;
+        check.fillStyle = "#010203";
+        check.fillStyle = resolved;
+        return resolved && check.fillStyle !== "#010203" ? resolved : fallback;
+    };
+
+    probe.style.backgroundImage = "var(--custom-theme-background, none)";
+    const gradient = document.documentElement.classList.contains("custom-theme-background")
+        ? parseLinearGradient(getComputedStyle(probe).backgroundImage)
+        : null;
+    const usableGradient = gradient && gradient.stops.every(s => color(s.color, "") !== "") ? gradient : null;
+    const base = usableGradient ? "var(--custom-theme-base-color, #111214)" : "var(--background-base-lower, #111214)";
+
+    const colors: Colors = {
+        background: color(base, COLORS.background),
+        panel: color("var(--background-mod-subtle, rgba(255, 255, 255, 0.045))", COLORS.panel),
+        text: color("var(--text-strong, #f2f3f5)", COLORS.text),
+        muted: color("var(--text-muted, #b5bac1)", COLORS.muted),
+        subtle: color(`color-mix(in oklab, var(--text-muted, #b5bac1) 70%, ${base})`, COLORS.subtle),
+        green: color("var(--status-positive, #23a55a)", COLORS.green),
+        red: color("var(--status-danger, #f23f43)", COLORS.red),
+        accent: color("var(--brand-500, #5865f2)", COLORS.accent),
+        screen: COLORS.screen,
+        ringGap: color(base, COLORS.ringGap),
+        track: color("var(--background-mod-strong, rgba(255, 255, 255, 0.12))", COLORS.track)
+    };
+    probe.remove();
+    return { colors, gradient: usableGradient };
+}
+
+// Drawn once per export: a Nitro theme's gradient under a veil of its base color, otherwise the theme's own background
+function paintBackdrop({ colors, gradient }: Theme, width: number, height: number) {
+    const canvas = document.createElement("canvas");
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext("2d")!;
+    ctx.fillStyle = colors.background;
+    ctx.fillRect(0, 0, width, height);
+
+    if (gradient) {
+        // Same geometry as CSS: the gradient line runs through the center, long enough to reach the corners
+        const rad = gradient.angle * Math.PI / 180;
+        const dx = Math.sin(rad);
+        const dy = -Math.cos(rad);
+        const half = (Math.abs(width * dx) + Math.abs(height * dy)) / 2;
+        const fill = ctx.createLinearGradient(width / 2 - dx * half, height / 2 - dy * half, width / 2 + dx * half, height / 2 + dy * half);
+        for (const stop of gradient.stops) fill.addColorStop(stop.at, stop.color);
+        ctx.fillStyle = fill;
+        ctx.fillRect(0, 0, width, height);
+        ctx.globalAlpha = THEME_VEIL;
+        ctx.fillStyle = colors.background;
+        ctx.fillRect(0, 0, width, height);
+        ctx.globalAlpha = 1;
+    } else {
+        const shade = ctx.createLinearGradient(0, 0, width, height);
+        shade.addColorStop(0, "rgba(255, 255, 255, 0.03)");
+        shade.addColorStop(1, "rgba(0, 0, 0, 0.12)");
+        ctx.fillStyle = shade;
+        ctx.fillRect(0, 0, width, height);
+    }
+    return canvas;
+}
 
 export interface ExportOptions {
     meta: ReplayMeta;
@@ -212,30 +366,30 @@ function frameTimes(lanes: Lane[], rooms: Room[], startMs: number, endMs: number
 
 // Segments still open when the replay ends are closed at its end, which is not a real stop.
 // Stage listeners come and go in crowds, so their joins and leaves stay out of the feed
-function buildFeed(lanes: Lane[], rooms: Room[], names: Map<string, string>, replayEnd: number) {
+function buildFeed(lanes: Lane[], rooms: Room[], names: Map<string, string>, replayEnd: number, colors: Colors) {
     const feed: FeedItem[] = [];
     for (const lane of lanes) {
         const name = names.get(lane.participant.id) ?? lane.participant.name;
         const listening = (t: number) => isInside(lane.audience, t);
-        for (const t of lane.joins) if (!listening(t)) feed.push({ t, text: `${name} joined`, color: COLORS.green });
-        for (const t of lane.leaves) if (!listening(t - 1)) feed.push({ t, text: `${name} left`, color: COLORS.red });
+        for (const t of lane.joins) if (!listening(t)) feed.push({ t, text: `${name} joined`, color: colors.green });
+        for (const t of lane.leaves) if (!listening(t - 1)) feed.push({ t, text: `${name} left`, color: colors.red });
         for (const s of lane.audience) {
-            if (s.start > 0 && !lane.joins.includes(s.start)) feed.push({ t: s.start, text: `${name} moved to the audience`, color: COLORS.subtle });
-            if (s.end < replayEnd && !lane.leaves.includes(s.end)) feed.push({ t: s.end, text: `${name} became a speaker`, color: COLORS.green });
+            if (s.start > 0 && !lane.joins.includes(s.start)) feed.push({ t: s.start, text: `${name} moved to the audience`, color: colors.subtle });
+            if (s.end < replayEnd && !lane.leaves.includes(s.end)) feed.push({ t: s.end, text: `${name} became a speaker`, color: colors.green });
         }
-        for (const s of lane.muted) if (s.start > 0) feed.push({ t: s.start, text: `${name} muted`, color: COLORS.muted });
-        for (const s of lane.deafened) if (s.start > 0) feed.push({ t: s.start, text: `${name} deafened`, color: COLORS.muted });
+        for (const s of lane.muted) if (s.start > 0) feed.push({ t: s.start, text: `${name} muted`, color: colors.muted });
+        for (const s of lane.deafened) if (s.start > 0) feed.push({ t: s.start, text: `${name} deafened`, color: colors.muted });
         for (const s of lane.streaming) {
-            if (s.start > 0) feed.push({ t: s.start, text: `${name} started sharing their screen`, color: COLORS.red });
-            if (s.end < replayEnd) feed.push({ t: s.end, text: `${name} stopped sharing`, color: COLORS.subtle });
+            if (s.start > 0) feed.push({ t: s.start, text: `${name} started sharing their screen`, color: colors.red });
+            if (s.end < replayEnd) feed.push({ t: s.end, text: `${name} stopped sharing`, color: colors.subtle });
         }
-        for (const play of lane.soundboard) feed.push({ t: play.t, text: `${name} played ${play.emoji ?? "🔊"} ${play.name}`, color: COLORS.accent });
+        for (const play of lane.soundboard) feed.push({ t: play.t, text: `${name} played ${play.emoji ?? "🔊"} ${play.name}`, color: colors.accent });
         for (const s of lane.watched) {
-            if (s.start > 0) feed.push({ t: s.start, text: `You started watching ${name}`, color: COLORS.screen });
-            if (s.end < replayEnd) feed.push({ t: s.end, text: `You stopped watching ${name}`, color: COLORS.subtle });
+            if (s.start > 0) feed.push({ t: s.start, text: `You started watching ${name}`, color: colors.screen });
+            if (s.end < replayEnd) feed.push({ t: s.end, text: `You stopped watching ${name}`, color: colors.subtle });
         }
     }
-    for (const room of rooms.slice(1)) feed.push({ t: room.t, text: `Moved to ${room.channelName}`, color: COLORS.accent });
+    for (const room of rooms.slice(1)) feed.push({ t: room.t, text: `Moved to ${room.channelName}`, color: colors.accent });
     return feed.sort((a, b) => a.t - b.t);
 }
 
@@ -259,6 +413,8 @@ export async function exportVideo(options: ExportOptions): Promise<ExportResult>
     const gaps = meta.gaps ?? [];
     const guildId = rooms.find(r => r.guildId)?.guildId ?? null;
     const isStage = lanes.some(l => l.audience.length);
+    const theme = readTheme();
+    const { colors } = theme;
 
     onProgress("Loading pictures", 0);
     await document.fonts.load(`600 20px ${FONT}`).catch(() => { });
@@ -275,7 +431,7 @@ export async function exportVideo(options: ExportOptions): Promise<ExportResult>
 
     const icons = { micOff: new Path2D(MIC_OFF_PATH), deafen: new Path2D(DEAFEN_PATH), voice: new Path2D(VOICE_CHANNEL_PATH), screen: new Path2D(SCREEN_PATH) };
     const activity = mergeSegments(lanes.flatMap(l => l.speaking), 0);
-    const feed = buildFeed(lanes, rooms, names, meta.durationMs);
+    const feed = buildFeed(lanes, rooms, names, meta.durationMs, colors);
     // Time out of voice is cut from the audio, so the wall clock jumps forward at each gap
     const wallClock = (t: number) => meta.startedAt + t + gaps.filter(g => g.t <= t).reduce((sum, g) => sum + g.durationMs, 0);
     const clockFormat = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit", second: "2-digit" });
@@ -287,6 +443,7 @@ export async function exportVideo(options: ExportOptions): Promise<ExportResult>
     canvas.height = quality.height;
     const ctx = canvas.getContext("2d", { alpha: false })!;
     ctx.setTransform(canvas.width / WIDTH, 0, 0, scale, 0, 0);
+    const backdrop = paintBackdrop(theme, canvas.width, canvas.height);
     const everListeners = lanes.filter(l => l.audience.length).length;
 
     // Clipping a picture is slow and a crowd draws hundreds per frame, so each picture is drawn once per size
@@ -311,21 +468,17 @@ export async function exportVideo(options: ExportOptions): Promise<ExportResult>
         const speakers = present.filter(l => !isInside(l.audience, t));
         const soundNow = (lane: Lane) => lane.soundboard.findLast(p => t >= p.t && t < p.t + (options.soundDurations[p.soundId] ?? DEFAULT_SOUND_MS));
 
-        const background = ctx.createLinearGradient(0, 0, WIDTH, HEIGHT);
-        background.addColorStop(0, "#16171a");
-        background.addColorStop(1, COLORS.background);
-        ctx.fillStyle = background;
-        ctx.fillRect(0, 0, WIDTH, HEIGHT);
+        ctx.drawImage(backdrop, 0, 0, WIDTH, HEIGHT);
         ctx.textBaseline = "alphabetic";
 
         // Header: server picture, room, server and a replay badge
         drawPicture(ctx, guildIcons.get(room.channelId + room.t) ?? null, room.guildName || "#", 40, 30, 64, 18);
-        drawIcon(ctx, icons.voice, 122, 40, 26, COLORS.muted);
+        drawIcon(ctx, icons.voice, 122, 40, 26, colors.muted);
         ctx.textAlign = "left";
-        ctx.fillStyle = COLORS.text;
+        ctx.fillStyle = colors.text;
         ctx.font = `700 32px ${FONT}`;
         ctx.fillText(fitText(ctx, room.channelName, 660), 156, 64);
-        ctx.fillStyle = COLORS.muted;
+        ctx.fillStyle = colors.muted;
         ctx.font = `500 19px ${FONT}`;
         ctx.fillText(fitText(ctx, room.guildName || "Direct call", 700), 124, 94);
 
@@ -335,13 +488,13 @@ export async function exportVideo(options: ExportOptions): Promise<ExportResult>
         roundRect(ctx, WIDTH - 40 - badgeWidth, 34, badgeWidth, 30, 15);
         ctx.fillStyle = "rgba(242, 63, 67, 0.16)";
         ctx.fill();
-        ctx.fillStyle = COLORS.red;
+        ctx.fillStyle = colors.red;
         ctx.beginPath();
         ctx.arc(WIDTH - 40 - badgeWidth + 16, 49, 5, 0, Math.PI * 2);
         ctx.fill();
         ctx.textAlign = "right";
         ctx.fillText(badge, WIDTH - 52, 55);
-        ctx.fillStyle = COLORS.muted;
+        ctx.fillStyle = colors.muted;
         ctx.font = `500 16px ${FONT}`;
         ctx.fillText(isStage ? `${speakers.length} on stage · ${listeners.length} listening` : `${present.length} in voice`, WIDTH - 40, 92);
 
@@ -368,7 +521,7 @@ export async function exportVideo(options: ExportOptions): Promise<ExportResult>
             ctx.font = `800 13px ${FONT}`;
             const liveWidth = ctx.measureText("LIVE").width + 16;
             roundRect(ctx, x + 10, y + 10, liveWidth, 22, 6);
-            ctx.fillStyle = COLORS.red;
+            ctx.fillStyle = colors.red;
             ctx.fill();
             ctx.fillStyle = "#fff";
             ctx.textAlign = "center";
@@ -402,7 +555,7 @@ export async function exportVideo(options: ExportOptions): Promise<ExportResult>
             const fill = ctx.createLinearGradient(x, y, x, y + h);
             fill.addColorStop(0, screenAudio ? "rgba(35, 165, 90, 0.16)" : "rgba(155, 89, 242, 0.14)");
             fill.addColorStop(1, "rgba(0, 0, 0, 0.35)");
-            drawTileFrame(x, y, w, h, screenAudio ? COLORS.green : null, fill, "rgba(155, 89, 242, 0.3)");
+            drawTileFrame(x, y, w, h, screenAudio ? colors.green : null, fill, "rgba(155, 89, 242, 0.3)");
             drawLive(x, y);
 
             const size = Math.min(h * (compact ? 0.4 : 0.36), 90);
@@ -413,15 +566,15 @@ export async function exportVideo(options: ExportOptions): Promise<ExportResult>
                 roundRect(ctx, cx - size / 2 - pad, cy - size / 2 - pad, size + pad * 2, size + pad * 2, size * 0.22);
                 ctx.fillStyle = "rgba(35, 165, 90, 0.18)";
                 ctx.fill();
-                ctx.strokeStyle = COLORS.green;
+                ctx.strokeStyle = colors.green;
                 ctx.lineWidth = compact ? 3 : 4;
                 ctx.stroke();
             }
-            drawIcon(ctx, icons.screen, cx - size / 2, cy - size / 2, size, screenAudio ? COLORS.text : COLORS.subtle);
+            drawIcon(ctx, icons.screen, cx - size / 2, cy - size / 2, size, screenAudio ? colors.text : colors.subtle);
             drawFacePicture(lane, cx + size * 0.18, cy + size * 0.02, size * 0.42);
 
             ctx.textAlign = "center";
-            ctx.fillStyle = COLORS.text;
+            ctx.fillStyle = colors.text;
             ctx.font = `600 ${Math.round(Math.max(13, Math.min(19, size * 0.22)))}px ${FONT}`;
             const label = lane.isSelf ? "Your screen" : `${name}'s screen`;
             if (compact) {
@@ -433,10 +586,10 @@ export async function exportVideo(options: ExportOptions): Promise<ExportResult>
             // Says plainly whether the screen's sound is in the recording, and if not, why
             const pillY = Math.min(y + h - 36, cy + size / 2 + Math.max(38, size * 0.54));
             const maxWidth = w - 24;
-            if (screenAudio) drawPill(ctx, ["Screen audio"], cx, pillY, maxWidth, "#fff", COLORS.green, icons.voice);
-            else if (lane.isSelf) drawPill(ctx, ["Your stream audio isn't recorded", "Not recorded"], cx, pillY, maxWidth, COLORS.subtle, "rgba(0, 0, 0, 0.4)");
-            else if (watching) drawPill(ctx, ["Watching · no sound right now", "No sound"], cx, pillY, maxWidth, COLORS.muted, "rgba(0, 0, 0, 0.4)");
-            else drawPill(ctx, ["Not watching · audio not recorded", "Not recorded"], cx, pillY, maxWidth, COLORS.subtle, "rgba(0, 0, 0, 0.4)");
+            if (screenAudio) drawPill(ctx, ["Screen audio"], cx, pillY, maxWidth, "#fff", colors.green, icons.voice);
+            else if (lane.isSelf) drawPill(ctx, ["Your stream audio isn't recorded", "Not recorded"], cx, pillY, maxWidth, colors.subtle, "rgba(0, 0, 0, 0.4)");
+            else if (watching) drawPill(ctx, ["Watching · no sound right now", "No sound"], cx, pillY, maxWidth, colors.muted, "rgba(0, 0, 0, 0.4)");
+            else drawPill(ctx, ["Not watching · audio not recorded", "Not recorded"], cx, pillY, maxWidth, colors.subtle, "rgba(0, 0, 0, 0.4)");
         };
 
         const drawPersonTile = (lane: Lane, x: number, y: number, w: number, h: number) => {
@@ -444,7 +597,7 @@ export async function exportVideo(options: ExportOptions): Promise<ExportResult>
             const name = nameOf(lane) + (lane.isSelf ? " (you)" : "");
             const compact = h < 130;
 
-            drawTileFrame(x, y, w, h, talking ? COLORS.green : null, COLORS.panel);
+            drawTileFrame(x, y, w, h, talking ? colors.green : null, colors.panel);
             if (isInside(lane.streaming, t)) drawLive(x, y);
             // The emoji of a soundboard sound stays on the tile while the sound plays
             const sound = soundNow(lane);
@@ -461,20 +614,20 @@ export async function exportVideo(options: ExportOptions): Promise<ExportResult>
             if (talking) {
                 ctx.beginPath();
                 ctx.arc(cx, cy, size / 2 + 5, 0, Math.PI * 2);
-                ctx.strokeStyle = COLORS.green;
+                ctx.strokeStyle = colors.green;
                 ctx.lineWidth = compact ? 3 : 4;
                 ctx.stroke();
             }
 
             ctx.textAlign = "center";
-            ctx.fillStyle = COLORS.text;
+            ctx.fillStyle = colors.text;
             ctx.font = `600 ${Math.round(Math.max(13, Math.min(22, size * 0.2)))}px ${FONT}`;
             ctx.fillText(fitText(ctx, name, w - 28), cx, Math.min(y + h - 10, cy + size / 2 + Math.max(22, size * 0.3)));
 
             const deafened = isInside(lane.deafened, t);
             if (deafened || isInside(lane.muted, t)) {
                 const badgeSize = compact ? 24 : 30;
-                drawBadge(x + w - badgeSize - 8, y + 8, badgeSize, deafened ? icons.deafen : icons.micOff, COLORS.red, "rgba(0, 0, 0, 0.55)");
+                drawBadge(x + w - badgeSize - 8, y + 8, badgeSize, deafened ? icons.deafen : icons.micOff, colors.red, "rgba(0, 0, 0, 0.55)");
             }
         };
 
@@ -492,7 +645,7 @@ export async function exportVideo(options: ExportOptions): Promise<ExportResult>
             ctx.fillStyle = "#4e5058";
             ctx.fill();
             ctx.textAlign = "center";
-            ctx.fillStyle = COLORS.text;
+            ctx.fillStyle = colors.text;
             ctx.font = `700 ${Math.round(Math.max(9, Math.min(20, size * (count > 99 ? 0.28 : 0.34))))}px ${FONT}`;
             ctx.fillText(`+${count}`, x + size / 2, y + size / 2 + size * 0.11);
         };
@@ -506,14 +659,14 @@ export async function exportVideo(options: ExportOptions): Promise<ExportResult>
             if (talking || screenAudio) {
                 ctx.beginPath();
                 ctx.arc(x + size / 2, y + size / 2, size / 2 - ring / 2, 0, Math.PI * 2);
-                ctx.strokeStyle = COLORS.green;
+                ctx.strokeStyle = colors.green;
                 ctx.lineWidth = ring;
                 ctx.stroke();
             }
             const badge = Math.max(12, size * 0.4);
             const deafened = isInside(lane.deafened, t);
-            if (deafened || isInside(lane.muted, t)) drawBadge(x + size - badge * 0.85, y + size - badge * 0.85, badge, deafened ? icons.deafen : icons.micOff, COLORS.red, "#1e1f22");
-            if (isInside(lane.streaming, t)) drawBadge(x + size - badge * 0.85, y - badge * 0.15, badge, icons.screen, "#fff", screenAudio ? COLORS.green : COLORS.red);
+            if (deafened || isInside(lane.muted, t)) drawBadge(x + size - badge * 0.85, y + size - badge * 0.85, badge, deafened ? icons.deafen : icons.micOff, colors.red, colors.ringGap);
+            if (isInside(lane.streaming, t)) drawBadge(x + size - badge * 0.85, y - badge * 0.15, badge, icons.screen, "#fff", screenAudio ? colors.green : colors.red);
             const sound = soundNow(lane);
             if (sound) {
                 ctx.font = `${Math.round(badge)}px ${EMOJI_FONT}`;
@@ -529,7 +682,7 @@ export async function exportVideo(options: ExportOptions): Promise<ExportResult>
         const drawPeople = (people: Lane[], box: Box) => {
             if (!people.length) {
                 ctx.textAlign = "center";
-                ctx.fillStyle = COLORS.subtle;
+                ctx.fillStyle = colors.subtle;
                 ctx.font = `500 20px ${FONT}`;
                 ctx.fillText(isStage ? "Nobody is on stage" : "Nobody is in voice", box.x + box.w / 2, box.y + box.h / 2);
                 return 0;
@@ -573,10 +726,10 @@ export async function exportVideo(options: ExportOptions): Promise<ExportResult>
             ctx.fill();
             ctx.beginPath();
             ctx.arc(box.x + 16, captionY - 7, 5, 0, Math.PI * 2);
-            ctx.fillStyle = parts.length ? COLORS.green : COLORS.subtle;
+            ctx.fillStyle = parts.length ? colors.green : colors.subtle;
             ctx.fill();
             ctx.textAlign = "left";
-            ctx.fillStyle = parts.length ? COLORS.text : COLORS.subtle;
+            ctx.fillStyle = parts.length ? colors.text : colors.subtle;
             ctx.font = `600 15px ${FONT}`;
             ctx.fillText(fitText(ctx, parts.length ? parts.join("  ·  ") : "Nobody is talking", box.w - 40), box.x + 30, captionY - 2);
             return shown.length;
@@ -588,14 +741,14 @@ export async function exportVideo(options: ExportOptions): Promise<ExportResult>
         if (isStage) {
             const stripY = area.y + area.h + 14;
             roundRect(ctx, area.x, stripY, area.w, audienceH, 14);
-            ctx.fillStyle = COLORS.panel;
+            ctx.fillStyle = colors.panel;
             ctx.fill();
             ctx.textAlign = "left";
-            ctx.fillStyle = COLORS.subtle;
+            ctx.fillStyle = colors.subtle;
             ctx.font = `700 13px ${FONT}`;
             ctx.fillText("AUDIENCE", area.x + 16, stripY + 27);
             const labelWidth = ctx.measureText("AUDIENCE").width;
-            ctx.fillStyle = COLORS.text;
+            ctx.fillStyle = colors.text;
             ctx.font = `600 15px ${FONT}`;
             ctx.fillText(`${listeners.length} listening`, area.x + 26 + labelWidth, stripY + 27);
 
@@ -605,7 +758,7 @@ export async function exportVideo(options: ExportOptions): Promise<ExportResult>
             shown.forEach((lane, i) => drawFacePicture(lane, ...at(i), AUDIENCE_FACE));
             if (listeners.length > shown.length) drawMore(...at(shown.length), AUDIENCE_FACE, listeners.length - shown.length);
             if (!listeners.length) {
-                ctx.fillStyle = COLORS.subtle;
+                ctx.fillStyle = colors.subtle;
                 ctx.font = `500 14px ${FONT}`;
                 ctx.fillText("Nobody in the audience", area.x + 16, stripY + 62);
             }
@@ -614,7 +767,7 @@ export async function exportVideo(options: ExportOptions): Promise<ExportResult>
         // Activity feed: what happened most recently, with the real time it happened
         const feedX = 950;
         ctx.textAlign = "left";
-        ctx.fillStyle = COLORS.subtle;
+        ctx.fillStyle = colors.subtle;
         ctx.font = `700 13px ${FONT}`;
         ctx.fillText("ACTIVITY", feedX, 148);
         const recent = feed.filter(f => f.t <= t).slice(-FEED_ITEMS).reverse();
@@ -626,19 +779,19 @@ export async function exportVideo(options: ExportOptions): Promise<ExportResult>
             const height = 30 + lines.length * 19;
             if (feedY + height > FEED_BOTTOM) break;
             roundRect(ctx, feedX, feedY, 290, height, 10);
-            ctx.fillStyle = COLORS.panel;
+            ctx.fillStyle = colors.panel;
             ctx.fill();
             ctx.fillStyle = item.color;
             ctx.fillRect(feedX, feedY + 10, 3, height - 20);
-            ctx.fillStyle = COLORS.text;
+            ctx.fillStyle = colors.text;
             lines.forEach((line, i) => ctx.fillText(line, feedX + 14, feedY + 21 + i * 19));
-            ctx.fillStyle = COLORS.subtle;
+            ctx.fillStyle = colors.subtle;
             ctx.font = `500 12px ${FONT}`;
             ctx.fillText(new Date(wallClock(item.t)).toLocaleTimeString(), feedX + 14, feedY + 21 + (lines.length - 1) * 19 + 18);
             feedY += height + 8;
         }
         if (!recent.length) {
-            ctx.fillStyle = COLORS.subtle;
+            ctx.fillStyle = colors.subtle;
             ctx.font = `500 14px ${FONT}`;
             ctx.fillText("Nothing yet", feedX, 180);
         }
@@ -650,13 +803,13 @@ export async function exportVideo(options: ExportOptions): Promise<ExportResult>
 
         const elapsed = t - startMs;
         ctx.textAlign = "left";
-        ctx.fillStyle = COLORS.text;
+        ctx.fillStyle = colors.text;
         ctx.font = `600 20px ${FONT}`;
         ctx.fillText(`${formatTime(elapsed)} / ${formatTime(durationMs)}`, 64, 656);
 
         const bar = { x: 230, y: 644, w: 680, h: 10 };
         roundRect(ctx, bar.x, bar.y, bar.w, bar.h, 5);
-        ctx.fillStyle = "rgba(255, 255, 255, 0.12)";
+        ctx.fillStyle = colors.track;
         ctx.fill();
         ctx.save();
         roundRect(ctx, bar.x, bar.y, bar.w, bar.h, 5);
@@ -669,7 +822,7 @@ export async function exportVideo(options: ExportOptions): Promise<ExportResult>
         ctx.restore();
         for (const r of rooms.slice(1)) {
             if (r.t <= startMs || r.t >= endMs) continue;
-            ctx.fillStyle = COLORS.accent;
+            ctx.fillStyle = colors.accent;
             ctx.fillRect(toX(r.t) - 1, bar.y - 5, 2, bar.h + 10);
         }
         ctx.beginPath();
@@ -678,10 +831,10 @@ export async function exportVideo(options: ExportOptions): Promise<ExportResult>
         ctx.fill();
 
         ctx.textAlign = "right";
-        ctx.fillStyle = COLORS.text;
+        ctx.fillStyle = colors.text;
         ctx.font = `600 18px ${FONT}`;
         ctx.fillText(clockFormat.format(wallClock(t)), WIDTH - 64, 656);
-        ctx.fillStyle = COLORS.subtle;
+        ctx.fillStyle = colors.subtle;
         ctx.font = `500 12px ${FONT}`;
         ctx.fillText("Voice Time Machine", WIDTH - 64, 676);
     };
