@@ -906,3 +906,8 @@
         transition: none;
     }
 }
+
+.vc-vr-badge-auto {
+    background: var(--vr-accent);
+    color: #fff;
+}
