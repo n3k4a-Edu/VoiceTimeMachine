@@ -95,6 +95,11 @@ export function bufferedMs(state: BufferState, end: number, maxMs: number) {
         .reduce((sum, r) => sum + Math.max(0, Math.min(r.end, end) - Math.max(r.start, end - maxMs)), 0);
 }
 
+export function recordedMsBetween(state: BufferState, from: number, to: number) {
+    return closeRanges(state.recorded, to)
+        .reduce((sum, r) => sum + Math.max(0, Math.min(r.end, to) - Math.max(r.start, from)), 0);
+}
+
 export function lastRecordedEnd(state: BufferState) {
     const last = state.recorded[state.recorded.length - 1];
     return last ? last.end ?? Date.now() : 0;
@@ -202,17 +207,23 @@ export interface SaveOptions {
     participants: Map<string, Participant>;
     // Newest moment to save. Now while capturing, otherwise when capture stopped
     endMs: number;
+    // Oldest moment to save. Automatic saving uses it so consecutive parts neither overlap nor leave a hole
+    fromMs?: number;
     seconds?: number;
     recovered?: boolean;
+    auto?: boolean;
 }
 
+// "empty", "short" and "silent" mean there was nothing worth saving, anything else is a real failure
 export type SaveOutput =
     | { ok: true; replayId: string; path: string; seconds: number; }
-    | { ok: false; error: string; };
+    | { ok: false; error: string; code?: "empty" | "short" | "silent"; };
 
-export async function saveState(state: BufferState, { config, folder, participants, endMs, seconds, recovered }: SaveOptions): Promise<SaveOutput> {
-    const ranges = closeRanges(state.recorded, endMs).filter(r => r.start < endMs).map(r => ({ start: r.start, end: Math.min(r.end, endMs) }));
-    if (!ranges.length) return { ok: false, error: "Nothing has been recorded yet. Join a voice channel first." };
+export async function saveState(state: BufferState, { config, folder, participants, endMs, fromMs = -Infinity, seconds, recovered, auto }: SaveOptions): Promise<SaveOutput> {
+    const ranges = closeRanges(state.recorded, endMs)
+        .map(r => ({ start: Math.max(r.start, fromMs), end: Math.min(r.end, endMs) }))
+        .filter(r => r.end > r.start);
+    if (!ranges.length) return { ok: false, code: "empty", error: "Nothing has been recorded yet. Join a voice channel first." };
 
     // Walk back from the newest audio until the wanted length is collected. Time spent out of voice does not count
     const wantedMs = Math.min(seconds ?? config.maxSeconds, config.maxSeconds) * 1000;
@@ -226,7 +237,7 @@ export async function saveState(state: BufferState, { config, folder, participan
 
     const pieceFrames = pieces.map(p => msToFrames(p.end - p.start));
     const totalFrames = pieceFrames.reduce((a, b) => a + b, 0);
-    if (totalFrames < SAMPLE_RATE / 2) return { ok: false, error: "Less than half a second is buffered." };
+    if (totalFrames < SAMPLE_RATE / 2) return { ok: false, code: "short", error: "Less than half a second is buffered." };
 
     const viewer = closeRanges(state.viewerPlayback, endMs)
         .map(r => ({ start: r.start - VIEWER_PAD_BEFORE_MS, end: r.end + VIEWER_PAD_AFTER_MS }));
@@ -262,7 +273,7 @@ export async function saveState(state: BufferState, { config, folder, participan
     let [from, to] = [0, mixed.length];
     if (config.trimSilence) {
         const bounds = silenceBounds(mixed);
-        if (!bounds) return { ok: false, error: `The last ${Math.round(framesToMs(totalFrames) / 1000)} seconds were completely silent.` };
+        if (!bounds) return { ok: false, code: "silent", error: `The last ${Math.round(framesToMs(totalFrames) / 1000)} seconds were completely silent.` };
         [from, to] = bounds;
     }
 
@@ -332,7 +343,8 @@ export async function saveState(state: BufferState, { config, folder, participan
         // Capture restarts within a second (settings changes, quick reconnects) are not worth a marker,
         // and gaps at the very start or end only touch audio that silence trimming removed
         gaps: gaps.filter(g => g.durationMs >= 1000 && g.t > 0 && g.t < durationMs),
-        recovered
+        recovered,
+        auto
     };
 
     await writeFile(paths.wav, encodeWav(mixed.subarray(from, to)), { flag: "wx" });
