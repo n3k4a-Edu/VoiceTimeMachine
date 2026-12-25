@@ -17,7 +17,8 @@ import { openExportModal } from "./export";
 import { DeafenIcon, FolderIcon, JoinIcon, LeaveIcon, MicOffIcon, PauseIcon, PlayIcon, TrashIcon, VideoIcon, VoiceChannelIcon, VolumeIcon, VolumeOffIcon } from "./icons";
 import { LiveIdentity, resolveIdentity } from "./identity";
 import { Native } from "./ipc";
-import { buildLanes, formatDate, formatTime, intersect, isInside, Lane, mergeSegments, padSegments, pickTickStep, Segment, subtract } from "./timeline";
+import { DEFAULT_SOUND_MS, downloadSound, emojiUrl, playSound, soundDuration } from "./soundboard";
+import { buildLanes, formatDate, formatTime, intersect, isInside, Lane, mergeSegments, padSegments, pickTickStep, screenKey, Segment, SOUNDBOARD_KEY, SoundboardPlay, soundboardSegments, subtract } from "./timeline";
 import type { Participant, ReplayMeta, ReplaySummary, Room } from "./types";
 
 const cl = classNameFactory("vc-vr-");
@@ -36,18 +37,19 @@ const MIN_SOLO_SEGMENT_MS = 600;
 const FADE_S = 0.012;
 const GAIN_SMOOTHING_S = 0.03;
 
-function othersSpeaking(lane: Lane, lanes: Lane[]) {
-    return mergeSegments(lanes.filter(l => l !== lane).flatMap(l => l.speaking), 0);
+// Screen share audio is never the person's own voice, so it counts as someone else in a solo, even their own
+function othersSpeaking(lane: Lane, lanes: Lane[], soundboard: Segment[] = []) {
+    return mergeSegments([...lanes.filter(l => l !== lane).flatMap(l => l.speaking), ...lanes.flatMap(l => l.screenAudio), ...soundboard], 0);
 }
 
 // The mix holds everyone at once, so the only way to hear one person alone is to play just the moments nobody else talks
-function computeSoloSegments(lane: Lane, lanes: Lane[], hasYou: boolean, includeOverlaps: boolean, blanked: Segment[]) {
+function computeSoloSegments(lane: Lane, lanes: Lane[], hasYou: boolean, includeOverlaps: boolean, blanked: Segment[], soundboard: Segment[]) {
     const phrases = padSegments(mergeSegments(lane.speaking, PHRASE_GAP_MS), SOLO_PRE_ROLL_MS, SOLO_POST_ROLL_MS);
     // Your own mic is a separate track, so other people never leak into a solo of yourself
     if (lane.isSelf && hasYou) return phrases;
     if (includeOverlaps) return subtract(phrases, blanked);
 
-    const others = padSegments(othersSpeaking(lane, lanes), SPEECH_PAD_BEFORE_MS, SPEECH_PAD_AFTER_MS);
+    const others = padSegments(othersSpeaking(lane, lanes, soundboard), SPEECH_PAD_BEFORE_MS, SPEECH_PAD_AFTER_MS);
     return subtract(subtract(phrases, others), blanked).filter(s => s.end - s.start >= MIN_SOLO_SEGMENT_MS);
 }
 
@@ -273,6 +275,19 @@ function openProfile(userId: string) {
     openUserProfile(userId).catch(() => showToast({ text: "Discord could not open this profile", variant: "critical" }));
 }
 
+function openSoundMenu(e: MouseEvent, play: SoundboardPlay, jump: () => void) {
+    ContextMenuApi.openContextMenu(e, () => (
+        <Menu.Menu navId="vc-vr-sound" onClose={ContextMenuApi.closeContextMenu} aria-label={play.name}>
+            <Menu.MenuItem id="vc-vr-sound-play" label="Play Sound Alone" action={() => playSound(play)} />
+            <Menu.MenuItem id="vc-vr-sound-jump" label="Jump to When It Played" action={jump} />
+            <Menu.MenuGroup>
+                <Menu.MenuItem id="vc-vr-sound-download" label="Download Sound" action={() => downloadSound(play)} />
+                <Menu.MenuItem id="vc-vr-sound-name" label={`Copy Name (${play.name})`} action={() => copyWithToast(play.name, "Sound name copied")} />
+            </Menu.MenuGroup>
+        </Menu.Menu>
+    ));
+}
+
 function openPersonMenu(e: MouseEvent, userId: string, identity: LiveIdentity, onShowPerson: (userId: string) => void) {
     ContextMenuApi.openContextMenu(e, () => (
         <Menu.Menu navId="vc-vr-person" onClose={ContextMenuApi.closeContextMenu} aria-label={identity.name}>
@@ -336,6 +351,8 @@ interface LaneRowProps {
     blanked: Segment[];
     markers: Marker[];
     volume: number;
+    screenVolume: number;
+    onScreenVolume(value: number): void;
     volumeDisabled: boolean;
     onVolume(value: number): void;
     onSolo(id: string): void;
@@ -343,7 +360,7 @@ interface LaneRowProps {
     onShowPerson(userId: string): void;
 }
 
-function LaneRow({ lane, guildId, ms, durationMs, solo, canSolo, overlaps, blanked, markers, volume, volumeDisabled, onVolume, onSolo, onSeekMs, onShowPerson }: LaneRowProps) {
+function LaneRow({ lane, guildId, ms, durationMs, solo, canSolo, overlaps, blanked, markers, volume, screenVolume, onScreenVolume, volumeDisabled, onVolume, onSolo, onSeekMs, onShowPerson }: LaneRowProps) {
     const { participant } = lane;
     const identity = useLiveIdentity(participant, guildId);
     const talking = isInside(lane.speaking, ms);
@@ -372,6 +389,7 @@ function LaneRow({ lane, guildId, ms, durationMs, solo, canSolo, overlaps, blank
                             {identity.name}
                         </button>
                         {lane.isSelf && <span className={cl("lane-you")}>you</span>}
+                        {isInside(lane.streaming, ms) && <span className={cl("lane-live")} title="Sharing their screen">LIVE</span>}
                         {identity.renamedFrom && <span className={cl("lane-renamed")} title="Their name when this was recorded">was {identity.renamedFrom}</span>}
                     </span>
                     <span className={cl("lane-sub")}>
@@ -390,6 +408,12 @@ function LaneRow({ lane, guildId, ms, durationMs, solo, canSolo, overlaps, blank
                         title={volumeDisabled ? "Your voice was not recorded in this replay" : undefined}
                         onChange={onVolume}
                     />
+                    {lane.screenAudio.length > 0 && !lane.isSelf && (
+                        <div className={cl("screen-volume")} title="Audio from their screen share, like a game or music">
+                            <span className={cl("screen-volume-label")}>Screen</span>
+                            <VolumeControl label={`${participant.name}'s screen audio`} value={screenVolume} onChange={onScreenVolume} />
+                        </div>
+                    )}
                 </div>
                 <button
                     className={cl("solo")}
@@ -401,8 +425,20 @@ function LaneRow({ lane, guildId, ms, durationMs, solo, canSolo, overlaps, blank
                     Solo
                 </button>
             </div>
-            <div className={cl("track")} onPointerDown={onTrackPointerDown}>
+            <div className={cl("track", lane.screenAudio.length > 0 && "track-split")} onPointerDown={onTrackPointerDown}>
+                {lane.watched.map((s, i) => (
+                    <div key={`w${i}`} className={cl("band-watched")} style={spanStyle(s, durationMs)} title={`You watched their screen ${formatTime(s.start)} – ${formatTime(s.end)}, so its audio is in the recording`} />
+                ))}
                 {lane.present.map((s, i) => <div key={`p${i}`} className={cl("band-present")} style={spanStyle(s, durationMs)} />)}
+                {lane.streaming.map((s, i) => (
+                    <div key={`v${i}`} className={cl("band-live")} style={spanStyle(s, durationMs)} title={`Sharing their screen ${formatTime(s.start)} – ${formatTime(s.end)}`} />
+                ))}
+                {lane.camera.map((s, i) => (
+                    <div key={`c${i}`} className={cl("band-camera")} style={spanStyle(s, durationMs)} title={`Camera on ${formatTime(s.start)} – ${formatTime(s.end)}`} />
+                ))}
+                {lane.screenAudio.map((s, i) => (
+                    <div key={`a${i}`} className={cl("screen-audio")} style={spanStyle(s, durationMs)} title={`Audio from ${participant.name}'s screen ${formatTime(s.start)} – ${formatTime(s.end)}`} />
+                ))}
                 {!lane.isSelf && blanked.map((s, i) => (
                     <div key={`b${i}`} className={cl("band-blanked")} style={spanStyle(s, durationMs)} title="Not recorded: you were playing a replay in the viewer here" />
                 ))}
@@ -423,6 +459,20 @@ function LaneRow({ lane, guildId, ms, durationMs, solo, canSolo, overlaps, blank
                 ))}
                 {lane.leaves.map(t => (
                     <div key={`l${t}`} className={cl("marker", "marker-leave")} style={{ left: percent(t, durationMs) }} title={`Left at ${formatTime(t)}`}><LeaveIcon size={10} /></div>
+                ))}
+                {lane.soundboard.map((play, i) => (
+                    <button
+                        key={`sb${i}`}
+                        className={cl("sound-marker")}
+                        style={{ left: percent(play.t, durationMs) }}
+                        title={`${play.name} · played at ${formatTime(play.t)} · click to hear it alone, right click for more`}
+                        aria-label={`Play ${play.name} alone`}
+                        onPointerDown={e => e.stopPropagation()}
+                        onClick={() => playSound(play)}
+                        onContextMenu={e => openSoundMenu(e, play, () => onSeekMs(play.t))}
+                    >
+                        {play.emojiId ? <img src={emojiUrl(play.emojiId)} alt="" /> : <span>{play.emoji ?? "🔊"}</span>}
+                    </button>
                 ))}
                 {markers.map(m => <div key={`${m.kind}${m.t}`} className={cl("marker-line", `marker-line-${m.kind}`)} style={{ left: percent(m.t, durationMs) }} title={m.title} />)}
                 <div className={cl("playhead")} />
@@ -518,19 +568,33 @@ function Player({ data, onDeleted, onShowPerson }: { data: LoadedReplay; onDelet
         const minGap = meta.durationMs * 0.06;
         return list.map((m, i) => list[i + 1] && list[i + 1].t - m.t < minGap ? { ...m, label: "" } : m);
     }, [meta, rooms]);
+    const [soundDurations, setSoundDurations] = useState<Record<string, number>>({});
+    useEffect(() => {
+        let cancelled = false;
+        const ids = [...new Set<string>(lanes.flatMap(l => l.soundboard.map(s => s.soundId)))];
+        Promise.all(ids.map(async id => [id, await soundDuration(id)] as const))
+            .then(entries => !cancelled && setSoundDurations(Object.fromEntries(entries)));
+        return () => { cancelled = true; };
+    }, [lanes]);
+    const soundboard = useMemo(() => soundboardSegments(lanes, soundDurations, DEFAULT_SOUND_MS), [lanes, soundDurations]);
+
     const soloLane = lanes.find(l => l.participant.id === solo) ?? null;
     const soloSegments = useMemo(
-        () => soloLane ? computeSoloSegments(soloLane, lanes, meta.hasYou, includeOverlaps, blanked) : [],
-        [soloLane, lanes, meta.hasYou, includeOverlaps, blanked]
+        () => soloLane ? computeSoloSegments(soloLane, lanes, meta.hasYou, includeOverlaps, blanked, soundboard) : [],
+        [soloLane, lanes, meta.hasYou, includeOverlaps, blanked, soundboard]
     );
     const soloOverlaps = useMemo(() => {
         if (!soloLane) return [];
-        return intersect(soloLane.speaking, othersSpeaking(soloLane, lanes));
-    }, [soloLane, lanes]);
+        return intersect(soloLane.speaking, othersSpeaking(soloLane, lanes, soundboard));
+    }, [soloLane, lanes, soundboard]);
     // Your own voice is not in the mix (Discord never plays it back), so only other people decide the mix volume
     const audibleLanes = useMemo(
-        () => lanes.filter(l => !l.isSelf).map(l => ({ id: l.participant.id, speech: padSegments(l.speaking, SPEECH_PAD_BEFORE_MS, SPEECH_PAD_AFTER_MS) })),
-        [lanes]
+        () => lanes.filter(l => !l.isSelf).flatMap(l => [
+            { id: l.participant.id, speech: padSegments(l.speaking, SPEECH_PAD_BEFORE_MS, SPEECH_PAD_AFTER_MS) },
+            // Their screen share audio is a separate source with its own volume
+            ...(l.screenAudio.length ? [{ id: screenKey(l.participant.id), speech: padSegments(l.screenAudio, SPEECH_PAD_BEFORE_MS, SPEECH_PAD_AFTER_MS) }] : [])
+        ]).concat(soundboard.length ? [{ id: SOUNDBOARD_KEY, speech: soundboard }] : []),
+        [lanes, soundboard]
     );
     const selfId = lanes.find(l => l.isSelf)?.participant.id;
 
@@ -590,7 +654,7 @@ function Player({ data, onDeleted, onShowPerson }: { data: LoadedReplay; onDelet
         const next = solo === id ? null : id;
         setSolo(next);
         const lane = lanes.find(l => l.participant.id === next);
-        const segments = lane ? computeSoloSegments(lane, lanes, meta.hasYou, includeOverlaps, blanked) : [];
+        const segments = lane ? computeSoloSegments(lane, lanes, meta.hasYou, includeOverlaps, blanked, soundboard) : [];
         if (segments.length) {
             const current = engine.now() * 1000;
             const turn = segments.find(s => s.end > current) ?? segments[0];
@@ -636,7 +700,7 @@ function Player({ data, onDeleted, onShowPerson }: { data: LoadedReplay; onDelet
                     </div>
                 </div>
                 <div className={cl("player-actions")}>
-                    <Button size="small" onClick={() => { engine.pause(); setPlaying(false); openExportModal({ meta, mix: data.mix, you: data.you, lanes, volumes, otherSounds }); }}>
+                    <Button size="small" onClick={() => { engine.pause(); setPlaying(false); openExportModal({ meta, mix: data.mix, you: data.you, lanes, volumes, otherSounds, soundDurations }); }}>
                         <VideoIcon size={16} /> Export Video
                     </Button>
                     <Button size="small" variant="secondary" onClick={() => Native.showReplay(meta.id)}>
@@ -670,6 +734,17 @@ function Player({ data, onDeleted, onShowPerson }: { data: LoadedReplay; onDelet
                         onChange={setOtherSounds}
                     />
                 </div>
+                {soundboard.length > 0 && (
+                    <div className={cl("tracks")}>
+                        <span className={cl("tracks-label")}>Soundboard</span>
+                        <VolumeControl
+                            label="soundboard sounds"
+                            value={volumes[SOUNDBOARD_KEY] ?? 100}
+                            title="Soundboard sounds played in the call"
+                            onChange={value => setVolumes(v => ({ ...v, [SOUNDBOARD_KEY]: value }))}
+                        />
+                    </div>
+                )}
             </div>
 
             <div className={cl("now")}>
@@ -722,6 +797,8 @@ function Player({ data, onDeleted, onShowPerson }: { data: LoadedReplay; onDelet
                                 blanked={blanked}
                                 markers={markers}
                                 volume={volumes[lane.participant.id] ?? 100}
+                                screenVolume={volumes[screenKey(lane.participant.id)] ?? 100}
+                                onScreenVolume={value => setVolumes(v => ({ ...v, [screenKey(lane.participant.id)]: value }))}
                                 volumeDisabled={lane.isSelf && !meta.hasYou}
                                 onVolume={value => setVolumes(v => ({ ...v, [lane.participant.id]: value }))}
                                 onSolo={toggleSolo}
@@ -736,6 +813,12 @@ function Player({ data, onDeleted, onShowPerson }: { data: LoadedReplay; onDelet
                         <span><i className={cl("swatch", "swatch-overlap")} /> Talked over (solo)</span>
                         <span><JoinIcon size={10} /> Joined <LeaveIcon size={10} /> Left</span>
                         {blanked.length > 0 && <span><i className={cl("swatch", "swatch-blanked")} /> Not recorded (replay playing)</span>}
+                        {lanes.some(l => l.streaming.length || l.screenAudio.length) && <>
+                            <span><i className={cl("swatch", "swatch-live")} /> Screen share</span>
+                            <span><i className={cl("swatch", "swatch-screen-audio")} /> Screen audio</span>
+                            <span><i className={cl("swatch", "swatch-watched")} /> You watched</span>
+                        </>}
+                        {soundboard.length > 0 && <span>🔊 Soundboard (click to hear it alone)</span>}
                         <span className={cl("legend-keys")}>Volumes apply while that person talks · overlapping speech uses the lowest volume</span>
                     </div>
                 </div>
