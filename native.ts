@@ -9,7 +9,7 @@ import { createHash } from "crypto";
 import { app, BrowserWindow, dialog, globalShortcut, IpcMainInvokeEvent, Notification, shell } from "electron";
 import addonBase64 from "file://voice_capture.node?base64";
 import { existsSync, mkdirSync, writeFileSync } from "fs";
-import { mkdir, readdir, readFile, rm } from "fs/promises";
+import { mkdir, readdir, readFile, rm, writeFile } from "fs/promises";
 import { join } from "path";
 
 import { bufferedMs, Chunk, createBufferState, DATA_FOLDER, lastRecordedEnd, recordedMsBetween, replayPaths, saveState, trimState, WAV_HEADER_SIZE } from "./buffer";
@@ -176,6 +176,7 @@ export async function cleanupAutoSaves(_?: IpcMainInvokeEvent) {
             const meta: ReplayMeta = JSON.parse(await readFile(paths.meta, "utf8"));
             if (!meta.auto || meta.createdAt >= cutoff) continue;
             await rm(paths.wav, { force: true });
+            await rm(videoPath(id), { force: true });
             await rm(paths.data, { recursive: true, force: true });
         } catch { }
     }
@@ -414,9 +415,24 @@ export async function readReplay(_: IpcMainInvokeEvent, id: string) {
     };
 }
 
+// Exported videos sit next to the replay's WAV with the same name
+const videoPath = (id: string) => replayPaths(replayFolder(), id).wav.replace(/\.wav$/, ".webm");
+
+export async function saveVideo(_: IpcMainInvokeEvent, id: string, data: Uint8Array) {
+    const path = videoPath(id);
+    await writeFile(path, data);
+    return path;
+}
+
+export function showVideo(_: IpcMainInvokeEvent, id: string) {
+    const path = videoPath(id);
+    if (existsSync(path)) shell.showItemInFolder(path);
+}
+
 export async function deleteReplay(_: IpcMainInvokeEvent, id: string) {
     const paths = replayPaths(replayFolder(), id);
     await rm(paths.wav, { force: true });
+    await rm(videoPath(id), { force: true });
     await rm(paths.data, { recursive: true, force: true });
 }
 
