@@ -16,6 +16,10 @@ export interface VoiceFlags {
 
 export type ReplayEvent =
     | { t: number; type: "speaking"; userId: string; on: boolean; }
+    // Audio from the person's screen share playing. Only reaches the recording while you watch their stream
+    | { t: number; type: "screen-audio"; userId: string; on: boolean; }
+    // You watching the person's screen share
+    | { t: number; type: "watching"; userId: string; on: boolean; }
     | ({ t: number; type: "voice"; userId: string; } & VoiceFlags);
 
 export interface Participant {
