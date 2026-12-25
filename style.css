@@ -1392,3 +1392,77 @@
 .vc-vr-suggestion {
     flex-shrink: 0;
 }
+
+/* Stage audience */
+.vc-vr-band-audience,
+.vc-vr-swatch-audience {
+    background: repeating-linear-gradient(90deg, var(--background-mod-strong) 0 4px, transparent 4px 8px);
+}
+
+.vc-vr-band-audience {
+    position: absolute;
+    top: 50%;
+    height: 8px;
+    border-radius: 4px;
+    transform: translateY(-50%);
+}
+
+.vc-vr-audience-toggle {
+    display: flex;
+    flex-shrink: 0;
+    align-items: center;
+    gap: 12px;
+    width: 100%;
+    min-height: 52px;
+    padding: 10px 16px;
+    border: none;
+    border-bottom: 1px solid var(--border-subtle);
+    background: none;
+    color: var(--text-default);
+    font-size: 14px;
+    font-weight: 600;
+    text-align: start;
+    cursor: pointer;
+}
+
+.vc-vr-audience-toggle:hover {
+    background: var(--background-mod-subtle);
+}
+
+.vc-vr-audience-toggle:focus-visible {
+    outline: 2px solid var(--vr-accent);
+    outline-offset: -2px;
+}
+
+.vc-vr-audience-faces {
+    display: flex;
+    flex-shrink: 0;
+}
+
+.vc-vr-audience-faces > * {
+    display: grid;
+    place-items: center;
+    width: 26px;
+    height: 26px;
+    margin-inline-start: -8px;
+    border: 2px solid var(--background-base-lower, #1e1f22);
+    border-radius: 50%;
+    background: var(--background-mod-strong);
+    color: var(--text-strong);
+    font-size: 11px;
+    object-fit: cover;
+}
+
+.vc-vr-audience-faces > :first-child {
+    margin-inline-start: 0;
+}
+
+.vc-vr-audience-label {
+    flex: 1;
+    min-width: 0;
+}
+
+.vc-vr-audience-action {
+    color: var(--text-muted);
+    font-size: 13px;
+}

@@ -18,7 +18,7 @@ import { DeafenIcon, FolderIcon, JoinIcon, LeaveIcon, MicOffIcon, PauseIcon, Pla
 import { LiveIdentity, resolveIdentity } from "./identity";
 import { Native } from "./ipc";
 import { DEFAULT_SOUND_MS, downloadSound, emojiUrl, playSound, soundDuration } from "./soundboard";
-import { buildLanes, formatDate, formatTime, intersect, isInside, Lane, mergeSegments, padSegments, pickTickStep, screenKey, Segment, SOUNDBOARD_KEY, SoundboardPlay, soundboardSegments, subtract } from "./timeline";
+import { buildLanes, formatDate, formatTime, intersect, isInside, isListenerOnly, Lane, mergeSegments, padSegments, pickTickStep, screenKey, Segment, SOUNDBOARD_KEY, SoundboardPlay, soundboardSegments, subtract } from "./timeline";
 import type { Participant, ReplayMeta, ReplaySummary, Room } from "./types";
 
 const cl = classNameFactory("vc-vr-");
@@ -433,6 +433,9 @@ function LaneRow({ lane, guildId, ms, durationMs, solo, canSolo, overlaps, blank
                 {lane.streaming.map((s, i) => (
                     <div key={`v${i}`} className={cl("band-live")} style={spanStyle(s, durationMs)} title={`Sharing their screen ${formatTime(s.start)} – ${formatTime(s.end)}`} />
                 ))}
+                {lane.audience.map((s, i) => (
+                    <div key={`l${i}`} className={cl("band-audience")} style={spanStyle(s, durationMs)} title={`In the stage audience ${formatTime(s.start)} – ${formatTime(s.end)}`} />
+                ))}
                 {lane.camera.map((s, i) => (
                     <div key={`c${i}`} className={cl("band-camera")} style={spanStyle(s, durationMs)} title={`Camera on ${formatTime(s.start)} – ${formatTime(s.end)}`} />
                 ))}
@@ -538,6 +541,9 @@ function Player({ data, onDeleted, onShowPerson }: { data: LoadedReplay; onDelet
     const [otherSounds, setOtherSounds] = useState(100);
     const [solo, setSolo] = useState<string | null>(null);
     const [includeOverlaps, setIncludeOverlaps] = useState(false);
+    // A stage can have hundreds of listeners who never spoke; they stay folded so the speakers are easy to find
+    const listenerLanes = useMemo(() => lanes.filter(isListenerOnly), [lanes]);
+    const [showAudience, setShowAudience] = useState(false);
     const [confirmDelete, setConfirmDelete] = useState(false);
 
     const ms = tenths * 100;
@@ -690,6 +696,29 @@ function Player({ data, onDeleted, onShowPerson }: { data: LoadedReplay; onDelet
     const ticks: number[] = [];
     for (let t = 0; t <= durationMs; t += tickStep) ticks.push(t);
 
+    const renderLane = (lane: Lane) => (
+        <LaneRow
+            key={lane.participant.id}
+            lane={lane}
+            guildId={nicknameGuildId}
+            onShowPerson={onShowPerson}
+            ms={ms}
+            durationMs={durationMs}
+            solo={solo}
+            canSolo={lane.speaking.length > 0 && (!lane.isSelf || meta.hasYou)}
+            overlaps={lane === soloLane ? soloOverlaps : []}
+            blanked={blanked}
+            markers={markers}
+            volume={volumes[lane.participant.id] ?? 100}
+            screenVolume={volumes[screenKey(lane.participant.id)] ?? 100}
+            onScreenVolume={value => setVolumes(v => ({ ...v, [screenKey(lane.participant.id)]: value }))}
+            volumeDisabled={lane.isSelf && !meta.hasYou}
+            onVolume={value => setVolumes(v => ({ ...v, [lane.participant.id]: value }))}
+            onSolo={toggleSolo}
+            onSeekMs={t => engine.seek(t / 1000)}
+        />
+    );
+
     return (
         <div className={cl("player")} ref={rootRef} onKeyDown={onKeyDown} tabIndex={-1}>
             <header className={cl("player-head")}>
@@ -783,28 +812,21 @@ function Player({ data, onDeleted, onShowPerson }: { data: LoadedReplay; onDelet
                         </div>
                     </div>
                     <div className={cl("lanes")}>
-                        {lanes.map(lane => (
-                            <LaneRow
-                                key={lane.participant.id}
-                                lane={lane}
-                                guildId={nicknameGuildId}
-                                onShowPerson={onShowPerson}
-                                ms={ms}
-                                durationMs={durationMs}
-                                solo={solo}
-                                canSolo={lane.speaking.length > 0 && (!lane.isSelf || meta.hasYou)}
-                                overlaps={lane === soloLane ? soloOverlaps : []}
-                                blanked={blanked}
-                                markers={markers}
-                                volume={volumes[lane.participant.id] ?? 100}
-                                screenVolume={volumes[screenKey(lane.participant.id)] ?? 100}
-                                onScreenVolume={value => setVolumes(v => ({ ...v, [screenKey(lane.participant.id)]: value }))}
-                                volumeDisabled={lane.isSelf && !meta.hasYou}
-                                onVolume={value => setVolumes(v => ({ ...v, [lane.participant.id]: value }))}
-                                onSolo={toggleSolo}
-                                onSeekMs={t => engine.seek(t / 1000)}
-                            />
-                        ))}
+                        {lanes.filter(l => !listenerLanes.includes(l)).map(renderLane)}
+                        {listenerLanes.length > 0 && (
+                            <button className={cl("audience-toggle")} onClick={() => setShowAudience(v => !v)} aria-expanded={showAudience}>
+                                <span className={cl("audience-faces")}>
+                                    {listenerLanes.slice(0, 5).map(l => l.participant.avatar
+                                        ? <img key={l.participant.id} src={l.participant.avatar} alt="" />
+                                        : <span key={l.participant.id}>{l.participant.name.charAt(0).toUpperCase()}</span>)}
+                                </span>
+                                <span className={cl("audience-label")}>
+                                    Audience · {listenerLanes.length} {listenerLanes.length === 1 ? "listener" : "listeners"} who never spoke
+                                </span>
+                                <span className={cl("audience-action")}>{showAudience ? "Hide" : "Show"}</span>
+                            </button>
+                        )}
+                        {showAudience && listenerLanes.map(renderLane)}
                     </div>
                     <div className={cl("legend")}>
                         <span><i className={cl("swatch", "swatch-speech")} /> Talking</span>
@@ -818,6 +840,7 @@ function Player({ data, onDeleted, onShowPerson }: { data: LoadedReplay; onDelet
                             <span><i className={cl("swatch", "swatch-screen-audio")} /> Screen audio</span>
                             <span><i className={cl("swatch", "swatch-watched")} /> You watched</span>
                         </>}
+                        {lanes.some(l => l.audience.length) && <span><i className={cl("swatch", "swatch-audience")} /> In the stage audience</span>}
                         {soundboard.length > 0 && <span>🔊 Soundboard (click to hear it alone)</span>}
                         <span className={cl("legend-keys")}>Volumes apply while that person talks · overlapping speech uses the lowest volume</span>
                     </div>
