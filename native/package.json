@@ -1,0 +1,15 @@
+{
+  "name": "voice-time-machine-capture",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Records what one Windows process plays, for the VoiceTimeMachine Vencord plugin",
+  "license": "GPL-3.0-or-later",
+  "author": "N3K4A",
+  "scripts": {
+    "build": "node-gyp rebuild && node copy.mjs",
+    "test": "node test/capture.mjs"
+  },
+  "devDependencies": {
+    "node-gyp": "^13.2.0"
+  }
+}
