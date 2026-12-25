@@ -87,15 +87,23 @@ function createEngine({ meta, mix, you }: LoadedReplay): Engine {
     othersGain.connect(context.destination);
     youGain.connect(context.destination);
 
-    let sources: AudioBufferSourceNode[] = [];
+    let sources: { source: AudioBufferSourceNode; fade: GainNode; }[] = [];
     let startedAt = 0;
     let offset = 0;
     let playing = false;
 
+    // Short fades avoid clicks when solo playback jumps between turns
     const stopSources = () => {
-        for (const source of sources) {
-            try { source.stop(); } catch { }
-            source.disconnect();
+        const t = context.currentTime;
+        for (const { source, fade } of sources) {
+            fade.gain.cancelScheduledValues(t);
+            fade.gain.setValueAtTime(fade.gain.value, t);
+            fade.gain.linearRampToValueAtTime(0, t + FADE_S);
+            source.onended = () => {
+                source.disconnect();
+                fade.disconnect();
+            };
+            try { source.stop(t + FADE_S); } catch { }
         }
         sources = [];
     };
@@ -106,13 +114,17 @@ function createEngine({ meta, mix, you }: LoadedReplay): Engine {
         if (from >= duration - 0.05) from = 0;
         stopSources();
         context.resume();
+        const t = context.currentTime;
         for (const [buffer, gain] of [[others, othersGain], [youBuffer, youGain]] as const) {
             if (!buffer) continue;
             const source = context.createBufferSource();
+            const fade = context.createGain();
+            fade.gain.setValueAtTime(0, t);
+            fade.gain.linearRampToValueAtTime(1, t + FADE_S);
             source.buffer = buffer;
-            source.connect(gain);
-            source.start(0, from);
-            sources.push(source);
+            source.connect(fade).connect(gain);
+            source.start(t, from);
+            sources.push({ source, fade });
         }
         startedAt = context.currentTime;
         offset = from;
