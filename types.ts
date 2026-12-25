@@ -16,6 +16,21 @@ export interface VoiceFlags {
     suppress?: boolean;
 }
 
+export interface ChatAttachment {
+    name: string;
+    kind: "image" | "video" | "audio" | "file";
+    // Discord's attachment links expire after about a day, so pictures also keep a small copy in preview
+    url: string;
+    size: number;
+    preview: string | null;
+}
+
+// A GIF, image link or sticker, with a small copy of its picture when it has one
+export interface ChatVisual {
+    label: string;
+    preview: string | null;
+}
+
 export type ReplayEvent =
     | { t: number; type: "speaking"; userId: string; on: boolean; }
     // Audio from the person's screen share playing. Only reaches the recording while you watch their stream
@@ -24,7 +39,16 @@ export type ReplayEvent =
     | { t: number; type: "watching"; userId: string; on: boolean; }
     // A soundboard sound the person played. The original file can be fetched by soundId
     | { t: number; type: "soundboard"; userId: string; soundId: string; name: string; emoji: string | null; emojiId: string | null; volume: number; }
-    | ({ t: number; type: "voice"; userId: string; } & VoiceFlags);
+    | ({ t: number; type: "voice"; userId: string; } & VoiceFlags)
+    // Text chat of the voice channel. Mentions are stored already turned into names
+    | { t: number; type: "message"; userId: string; messageId: string; content: string; attachments: ChatAttachment[]; stickers: ChatVisual[]; embeds: ChatVisual[]; replyTo: { userId: string; content: string; } | null; }
+    | { t: number; type: "message-edit"; userId: string; messageId: string; content: string; }
+    // Link previews and GIFs usually load a moment after the message itself
+    | { t: number; type: "message-embeds"; userId: string; messageId: string; embeds: ChatVisual[]; }
+    // Carries the text as it was, since the message itself may be from before the replay
+    | { t: number; type: "message-delete"; userId: string; messageId: string; content: string; }
+    | { t: number; type: "typing"; userId: string; on: boolean; }
+    | { t: number; type: "reaction"; userId: string; messageId: string; emoji: string; emojiId: string | null; added: boolean; };
 
 export interface Participant {
     id: string;
