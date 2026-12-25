@@ -28,8 +28,11 @@ export interface Participant {
 export interface Room {
     t: number;
     channelId: string;
+    guildId?: string | null;
     guildName: string;
     channelName: string;
+    // Embedded as a data URL so the picture survives the server changing it or you leaving it
+    guildIcon?: string | null;
 }
 
 export interface ReplayConfig {
@@ -38,8 +41,10 @@ export interface ReplayConfig {
     trimSilence: boolean;
     micVolume: number;
     channelId: string | null;
+    guildId: string | null;
     guildName: string;
     channelName: string;
+    guildIcon: string | null;
     selfId: string;
 }
 
@@ -70,6 +75,7 @@ export interface ReplaySummary {
     id: string;
     title: string;
     guildName: string;
+    guildIcon: string | null;
     createdAt: number;
     durationMs: number;
     participantCount: number;
