@@ -38,7 +38,11 @@ export const MicOffIcon = (props: IconProps) => <Icon {...props}><path d="M3.7 2
 
 export const DeafenIcon = (props: IconProps) => <Icon {...props}><path d="M3.7 2.3a1 1 0 0 0-1.4 1.4l18 18a1 1 0 0 0 1.4-1.4L18.56 17.2c.28-.36.44-.8.44-1.2v-4a7 7 0 0 0-11.36-5.48L6.2 5.08A9 9 0 0 1 21 12v4a3 3 0 0 1-.6 1.8l-1.85-1.85-.05-.05L3.7 2.3ZM3 12c0-1.16.22-2.27.62-3.29l1.6 1.6A7 7 0 0 0 5 12h2a2 2 0 0 1 2 2v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-6Z" /></Icon>;
 
-export const JoinIcon = (props: IconProps) => <Icon {...props}><path d="M12 4 4 14h5v6h6v-6h5l-8-10Z" /></Icon>;
+export const VolumeIcon = (props: IconProps) => <Icon {...props}><path d="M12 3.5a1 1 0 0 0-1.65-.76L5.63 7H3a1 1 0 0 0-1 1v8a1 1 0 0 0 1 1h2.63l4.72 4.26A1 1 0 0 0 12 20.5v-17ZM15.1 7.05a1 1 0 0 1 1.4.2 7.98 7.98 0 0 1 0 9.5 1 1 0 1 1-1.6-1.2 5.98 5.98 0 0 0 0-7.1 1 1 0 0 1 .2-1.4Zm2.86-2.8a1 1 0 0 1 1.41.04 11.97 11.97 0 0 1 0 15.42 1 1 0 1 1-1.45-1.38 9.97 9.97 0 0 0 0-12.66 1 1 0 0 1 .04-1.42Z" /></Icon>;
+
+export const VolumeOffIcon = (props: IconProps) => <Icon {...props}><path d="M12 3.5a1 1 0 0 0-1.65-.76L5.63 7H3a1 1 0 0 0-1 1v8a1 1 0 0 0 1 1h2.63l4.72 4.26A1 1 0 0 0 12 20.5v-17ZM16.3 8.3a1 1 0 0 1 1.4 0l1.8 1.79 1.8-1.8a1 1 0 1 1 1.4 1.42L20.92 11.5l1.8 1.8a1 1 0 0 1-1.42 1.4l-1.79-1.79-1.8 1.8a1 1 0 0 1-1.4-1.42l1.79-1.79-1.8-1.8a1 1 0 0 1 0-1.4Z" /></Icon>;
+
+export const JoinIcon =(props: IconProps) => <Icon {...props}><path d="M12 4 4 14h5v6h6v-6h5l-8-10Z" /></Icon>;
 
 export const LeaveIcon = (props: IconProps) => <Icon {...props}><path d="M12 20 4 10h5V4h6v6h5l-8 10Z" /></Icon>;
 

@@ -11,7 +11,7 @@ import { ModalCloseButton, ModalContent, ModalHeader, ModalRoot, ModalSize, open
 import { useCallback, useEffect, useMemo, useRef, useState } from "@webpack/common";
 import type { KeyboardEvent, PointerEvent } from "react";
 
-import { DeafenIcon, FolderIcon, JoinIcon, LeaveIcon, MicOffIcon, PauseIcon, PlayIcon, TrashIcon } from "./icons";
+import { DeafenIcon, FolderIcon, JoinIcon, LeaveIcon, MicOffIcon, PauseIcon, PlayIcon, TrashIcon, VolumeIcon, VolumeOffIcon } from "./icons";
 import { Native } from "./ipc";
 import { buildLanes, formatDate, formatTime, intersect, isInside, Lane, mergeSegments, padSegments, pickTickStep, Segment, subtract } from "./timeline";
 import type { ReplayMeta, ReplaySummary } from "./types";
@@ -186,6 +186,41 @@ function Avatar({ lane, talking }: { lane: Lane; talking: boolean; }) {
         : <div className={cl("avatar", "avatar-fallback", talking && "avatar-talking")} aria-hidden="true">{name.charAt(0).toUpperCase()}</div>;
 }
 
+function VolumeControl({ label, value, disabled, title, onChange }: { label: string; value: number; disabled?: boolean; title?: string; onChange(value: number): void; }) {
+    const [lastAudible, setLastAudible] = useState(100);
+    const muted = value === 0;
+
+    return (
+        <div className={cl("volume", disabled && "volume-disabled")} title={title}>
+            <button
+                className={cl("volume-mute")}
+                aria-label={muted ? `Unmute ${label}` : `Mute ${label}`}
+                aria-pressed={muted}
+                disabled={disabled}
+                onClick={() => {
+                    if (!muted) setLastAudible(value);
+                    onChange(muted ? lastAudible || 100 : 0);
+                }}
+            >
+                {muted ? <VolumeOffIcon size={14} /> : <VolumeIcon size={14} />}
+            </button>
+            <input
+                type="range"
+                min={0}
+                max={200}
+                step={5}
+                value={value}
+                disabled={disabled}
+                aria-label={`Volume of ${label}`}
+                aria-valuetext={`${value}%`}
+                style={{ "--vr-volume": `${value / 2}%` } as any}
+                onChange={e => onChange(Number(e.target.value))}
+            />
+            <span className={cl("volume-value")}>{value}%</span>
+        </div>
+    );
+}
+
 interface LaneRowProps {
     lane: Lane;
     ms: number;
@@ -193,11 +228,15 @@ interface LaneRowProps {
     solo: string | null;
     canSolo: boolean;
     overlaps: Segment[];
+    blanked: Segment[];
+    volume: number;
+    volumeDisabled: boolean;
+    onVolume(value: number): void;
     onSolo(id: string): void;
     onSeekMs(ms: number): void;
 }
 
-function LaneRow({ lane, ms, durationMs, solo, canSolo, overlaps, onSolo, onSeekMs }: LaneRowProps) {
+function LaneRow({ lane, ms, durationMs, solo, canSolo, overlaps, blanked, volume, volumeDisabled, onVolume, onSolo, onSeekMs }: LaneRowProps) {
     const { participant } = lane;
     const talking = isInside(lane.speaking, ms);
     const present = isInside(lane.present, ms);
@@ -231,6 +270,13 @@ function LaneRow({ lane, ms, durationMs, solo, canSolo, overlaps, onSolo, onSeek
                                     ? "Not in the call"
                                     : `Talked ${formatTime(lane.talkMs)}`}
                     </span>
+                    <VolumeControl
+                        label={participant.name}
+                        value={volume}
+                        disabled={volumeDisabled}
+                        title={volumeDisabled ? "Your voice was not recorded in this replay" : undefined}
+                        onChange={onVolume}
+                    />
                 </div>
                 <button
                     className={cl("solo")}
@@ -244,6 +290,9 @@ function LaneRow({ lane, ms, durationMs, solo, canSolo, overlaps, onSolo, onSeek
             </div>
             <div className={cl("track")} onPointerDown={onTrackPointerDown}>
                 {lane.present.map((s, i) => <div key={`p${i}`} className={cl("band-present")} style={spanStyle(s, durationMs)} />)}
+                {!lane.isSelf && blanked.map((s, i) => (
+                    <div key={`b${i}`} className={cl("band-blanked")} style={spanStyle(s, durationMs)} title="Not recorded: you were playing a replay in the viewer here" />
+                ))}
                 {lane.muted.map((s, i) => (
                     <div key={`m${i}`} className={cl("band-muted")} style={spanStyle(s, durationMs)} title={`Muted ${formatTime(s.start)} – ${formatTime(s.end)}`} />
                 ))}
