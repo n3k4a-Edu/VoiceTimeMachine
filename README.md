@@ -14,9 +14,9 @@ An instant replay, call recorder and video exporter that lives inside Discord, a
 [![License](https://img.shields.io/badge/license-GPL--3.0-43a25a)](LICENSE)
 ![Windows](https://img.shields.io/badge/Windows-10%20%2F%2011-5865f2)
 
-[<img src="docs/images/demo.webp" alt="A Discord voice call opened in VoiceTimeMachine, with one person played alone and the call exported to a video" width="860">](https://github.com/n3k4a-Edu/VoiceTimeMachine/releases/latest)
+[<img src="docs/images/demo.webp" alt="A Discord voice call opened in VoiceTimeMachine, with one person played alone and the call exported to a video" width="860">](https://n3k4a-edu.github.io/VoiceTimeMachine/#en)
 
-[▶ Watch the video](https://github.com/n3k4a-Edu/VoiceTimeMachine/releases/latest/download/VoiceTimeMachine-en.mp4) · [▶ شاهد الفيديو بالعربي](https://github.com/n3k4a-Edu/VoiceTimeMachine/releases/latest/download/VoiceTimeMachine-ar.mp4)
+[▶ Watch the video](https://n3k4a-edu.github.io/VoiceTimeMachine/#en) · [▶ اتفرج بالعربي](https://n3k4a-edu.github.io/VoiceTimeMachine/#ar)
 
 [Install](#install) · [Features](#features) · [Questions](#questions) · [Changelog](CHANGELOG.md)
 
