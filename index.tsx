@@ -15,6 +15,7 @@ import { findComponentByCodeLazy } from "@webpack";
 import { ChannelStore, ContextMenuApi, GuildStore, IconUtils, Menu, SelectedChannelStore, showToast, useEffect, UserStore, useState } from "@webpack/common";
 import type { MouseEvent } from "react";
 
+import { onMessageCreate, onMessageDelete, onMessageUpdate, onReaction, onTyping, RawEmoji, RawMessage } from "./chat";
 import { blobToDataUrl, onSoundboard, onSpeaking, onStreamWatch, onVoiceStateUpdates, setEventChannel, SoundboardEffect, startEvents, stopEvents } from "./events";
 import { ClockIcon, FileIcon, FolderIcon, ReplayIcon, SaveIcon, SettingsIcon, TrashIcon } from "./icons";
 import { Native } from "./ipc";
@@ -475,6 +476,37 @@ const plugin = definePlugin({
         },
         VOICE_CHANNEL_EFFECT_SEND(effect: SoundboardEffect) {
             onSoundboard(effect);
+        },
+        MESSAGE_CREATE({ channelId, message, optimistic }: { channelId: string; message?: RawMessage; optimistic?: boolean; }) {
+            onMessageCreate(channelId, message, optimistic);
+        },
+        MESSAGE_UPDATE({ message }: { message?: RawMessage; }) {
+            onMessageUpdate(message);
+        },
+        MESSAGE_DELETE({ channelId, id }: { channelId: string; id: string; }) {
+            onMessageDelete(channelId, [id]);
+        },
+        MESSAGE_DELETE_BULK({ channelId, ids }: { channelId: string; ids: string[]; }) {
+            onMessageDelete(channelId, ids);
+        },
+        TYPING_START({ channelId, userId }: { channelId: string; userId?: string; }) {
+            onTyping(channelId, userId, true);
+        },
+        TYPING_STOP({ channelId, userId }: { channelId: string; userId?: string; }) {
+            onTyping(channelId, userId, false);
+        },
+        // Your own typing is only announced locally
+        TYPING_START_LOCAL({ channelId }: { channelId: string; }) {
+            onTyping(channelId, UserStore.getCurrentUser()?.id, true);
+        },
+        TYPING_STOP_LOCAL({ channelId }: { channelId: string; }) {
+            onTyping(channelId, UserStore.getCurrentUser()?.id, false);
+        },
+        MESSAGE_REACTION_ADD({ channelId, messageId, userId, emoji }: { channelId: string; messageId: string; userId?: string; emoji?: RawEmoji; }) {
+            onReaction(channelId, messageId, userId, emoji, true);
+        },
+        MESSAGE_REACTION_REMOVE({ channelId, messageId, userId, emoji }: { channelId: string; messageId: string; userId?: string; emoji?: RawEmoji; }) {
+            onReaction(channelId, messageId, userId, emoji, false);
         }
     },
 
