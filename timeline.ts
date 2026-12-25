@@ -61,6 +61,26 @@ export function intersect(a: Segment[], b: Segment[]) {
     return mergeSegments(result, 0);
 }
 
+export function padSegments(segments: Segment[], before: number, after: number) {
+    return mergeSegments(segments.map(s => ({ start: Math.max(0, s.start - before), end: s.end + after })), 0);
+}
+
+// Removes every part of `segments` that overlaps `remove`. Both lists must be sorted and non-overlapping
+export function subtract(segments: Segment[], remove: Segment[]) {
+    const result: Segment[] = [];
+    for (const segment of segments) {
+        let start = segment.start;
+        for (const r of remove) {
+            if (r.end <= start || r.start >= segment.end) continue;
+            if (r.start > start) result.push({ start, end: r.start });
+            start = Math.max(start, r.end);
+            if (start >= segment.end) break;
+        }
+        if (start < segment.end) result.push({ start, end: segment.end });
+    }
+    return result;
+}
+
 export function buildLanes(meta: ReplayMeta): Lane[] {
     const lanes = new Map<string, Lane>();
     const open = new Map<string, Partial<Record<SegmentKey, number>>>();
