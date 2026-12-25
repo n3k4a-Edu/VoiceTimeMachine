@@ -12,10 +12,10 @@ import { openPluginModal } from "@components/settings";
 import { Logger } from "@utils/Logger";
 import definePlugin, { OptionType } from "@utils/types";
 import { findComponentByCodeLazy } from "@webpack";
-import { ChannelStore, ContextMenuApi, GuildStore, Menu, SelectedChannelStore, showToast, useEffect, UserStore, useState } from "@webpack/common";
+import { ChannelStore, ContextMenuApi, GuildStore, IconUtils, Menu, SelectedChannelStore, showToast, useEffect, UserStore, useState } from "@webpack/common";
 import type { MouseEvent } from "react";
 
-import { onSpeaking, onVoiceStateUpdates, setEventChannel, startEvents, stopEvents } from "./events";
+import { blobToDataUrl, onSpeaking, onVoiceStateUpdates, setEventChannel, startEvents, stopEvents } from "./events";
 import { ClockIcon, FileIcon, FolderIcon, ReplayIcon, SaveIcon, SettingsIcon, TrashIcon } from "./icons";
 import { Native } from "./ipc";
 import { startMic, stopMic } from "./mic";
