@@ -75,7 +75,8 @@ export interface ReplaySummary {
     id: string;
     title: string;
     guildName: string;
-    guildIcon: string | null;
+    // Every server the replay touched, in order. `key` is the server id, or its name for replays saved before ids were stored
+    guilds: { key: string; name: string; icon: string | null; }[];
     createdAt: number;
     durationMs: number;
     participantCount: number;

@@ -283,11 +283,18 @@ export async function listReplays(_: IpcMainInvokeEvent): Promise<ReplaySummary[
             if (!existsSync(paths.wav)) return null;
             const meta: ReplayMeta = JSON.parse(await readFile(paths.meta, "utf8"));
             const rooms: Partial<Room>[] = meta.rooms?.length ? meta.rooms : [{ guildName: meta.guildName, channelName: meta.channelName }];
+            const guilds: ReplaySummary["guilds"] = [];
+            for (const room of rooms) {
+                const key = room.guildId || room.guildName || "dm";
+                const known = guilds.find(g => g.key === key);
+                if (!known) guilds.push({ key, name: room.guildName || "Direct calls", icon: room.guildIcon ?? null });
+                else known.icon ??= room.guildIcon ?? null;
+            }
             return {
                 id,
                 title: rooms.map(r => r.channelName).join(" → "),
                 guildName: [...new Set(rooms.map(r => r.guildName).filter(Boolean))].join(", "),
-                guildIcon: rooms.find(r => r.guildIcon)?.guildIcon ?? null,
+                guilds,
                 createdAt: meta.createdAt,
                 durationMs: meta.durationMs,
                 participantCount: meta.participants.length,
