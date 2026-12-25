@@ -16,7 +16,7 @@ import { ChannelStore, ContextMenuApi, GuildStore, Menu, SelectedChannelStore, s
 import type { MouseEvent } from "react";
 
 import { onSpeaking, onVoiceStateUpdates, setEventChannel, startEvents, stopEvents } from "./events";
-import { ClockIcon, FileIcon, FolderIcon, ReplayIcon, SaveIcon, SettingsIcon } from "./icons";
+import { ClockIcon, FileIcon, FolderIcon, ReplayIcon, SaveIcon, SettingsIcon, TrashIcon } from "./icons";
 import { Native } from "./ipc";
 import { startMic, stopMic } from "./mic";
 import managedStyle from "./style.css?managed";
@@ -107,9 +107,9 @@ const formatClock = (seconds: number) => `${Math.floor(seconds / 60)}:${String(M
 
 function getChannelNames() {
     const channel = voiceChannelId ? ChannelStore.getChannel(voiceChannelId) : null;
-    if (!channel) return { guildName: "", channelName: "Voice" };
+    if (!channel) return { channelId: null, guildName: "", channelName: "Voice" };
     const guild = channel.guild_id ? GuildStore.getGuild(channel.guild_id) : null;
-    return { guildName: guild?.name ?? "", channelName: channel.name || "Call" };
+    return { channelId: channel.id, guildName: guild?.name ?? "", channelName: channel.name || "Call" };
 }
 
 function pushConfig() {
@@ -206,6 +206,16 @@ async function saveReplay(seconds?: number) {
     refreshStatus();
 }
 
+async function saveRecovered() {
+    announceSave(await Native.saveRecovery());
+    refreshStatus();
+}
+
+async function announceRecovery() {
+    const info = await Native.checkRecovery();
+    if (info) showToast({ text: `Discord closed while recording. ${formatDuration(info.seconds)} recovered, right click the replay button to save it`, variant: "default", duration: 8000 });
+}
+
 function FolderSetting() {
     const { saveFolder } = settings.use(["saveFolder"]);
     const [defaultFolder, setDefaultFolder] = useState("");
@@ -274,6 +284,26 @@ function ReplayMenu() {
 
     return (
         <Menu.Menu navId="vc-voice-time-machine" onClose={ContextMenuApi.closeContextMenu} aria-label="Voice Time Machine">
+            {status?.recovery && (
+                <Menu.MenuGroup label={`Recovered · ${formatClock(status.recovery.seconds)} from before Discord closed`}>
+                    <Menu.MenuItem
+                        id="vc-vr-save-recovered"
+                        label="Save Recovered Audio"
+                        leadingAccessory={{ type: "icon", icon: SaveIcon }}
+                        action={saveRecovered}
+                    />
+                    <Menu.MenuItem
+                        id="vc-vr-discard-recovered"
+                        label="Discard Recovered Audio"
+                        color="danger"
+                        leadingAccessory={{ type: "icon", icon: TrashIcon }}
+                        action={async () => {
+                            await Native.discardRecovery();
+                            refreshStatus();
+                        }}
+                    />
+                </Menu.MenuGroup>
+            )}
             <Menu.MenuGroup label={heading}>
                 <Menu.MenuItem
                     id="vc-vr-save"
@@ -377,6 +407,7 @@ const plugin = definePlugin({
         applyHotkey();
         syncCapture();
         statusTimer = setInterval(refreshStatus, 1000);
+        announceRecovery();
     },
 
     stop() {
