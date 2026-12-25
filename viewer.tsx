@@ -246,12 +246,60 @@ const spanStyle = (segment: Segment, durationMs: number) => ({
     width: percent(segment.end - segment.start, durationMs)
 });
 
-function Avatar({ lane, talking }: { lane: Lane; talking: boolean; }) {
-    const { avatar, name } = lane.participant;
+function Avatar({ src, name, talking }: { src: string | null; name: string; talking: boolean; }) {
     const className = cl("avatar", talking && "avatar-talking");
-    return avatar
-        ? <img className={className} src={avatar} alt="" />
+    return src
+        ? <img className={className} src={src} alt="" />
         : <div className={cl("avatar", "avatar-fallback", talking && "avatar-talking")} aria-hidden="true">{name.charAt(0).toUpperCase()}</div>;
+}
+
+interface LiveIdentity {
+    name: string;
+    username: string;
+    avatar: string | null;
+    // The name saved with the replay, when the person goes by something else today
+    renamedFrom: string | null;
+}
+
+// Looks the person up by user id, which never changes, so renamed accounts and new avatars show as they are today.
+// The copy saved with the replay is only a fallback for accounts Discord cannot return anymore
+function useLiveIdentity(participant: Participant, guildId: string | null): LiveIdentity {
+    const user = useStateFromStores([UserStore], () => UserStore.getUser(participant.id));
+    const nick = useStateFromStores([GuildMemberStore], () => guildId ? GuildMemberStore.getNick(guildId, participant.id) : null);
+
+    useEffect(() => {
+        // Not cached when you share no server with them anymore, so ask the API. The store update re-renders this
+        if (!UserStore.getUser(participant.id) && /^\d{15,}$/.test(participant.id)) UserUtils.getUser(participant.id).catch(() => { });
+    }, [participant.id]);
+
+    if (!user) return { name: participant.name, username: participant.username, avatar: participant.avatar, renamedFrom: null };
+
+    const name = nick || user.globalName || user.username;
+    return {
+        name,
+        username: user.username,
+        avatar: user.getAvatarURL(guildId ?? undefined, 64, false),
+        renamedFrom: name !== participant.name && participant.name !== "Unknown user" ? participant.name : null
+    };
+}
+
+function openProfile(userId: string) {
+    openUserProfile(userId).catch(() => showToast({ text: "Discord could not open this profile", variant: "critical" }));
+}
+
+function openPersonMenu(e: MouseEvent, userId: string, identity: LiveIdentity) {
+    ContextMenuApi.openContextMenu(e, () => (
+        <Menu.Menu navId="vc-vr-person" onClose={ContextMenuApi.closeContextMenu} aria-label={identity.name}>
+            <Menu.MenuItem id="vc-vr-person-profile" label="Open Profile" action={() => openProfile(userId)} />
+            <Menu.MenuGroup>
+                <Menu.MenuItem id="vc-vr-person-username" label={`Copy Username (@${identity.username})`} action={() => copyWithToast(identity.username, "Username copied")} />
+                <Menu.MenuItem id="vc-vr-person-id" label="Copy User ID" action={() => copyWithToast(userId, "User ID copied")} />
+                {identity.renamedFrom && (
+                    <Menu.MenuItem id="vc-vr-person-old-name" label={`Copy Name at Recording (${identity.renamedFrom})`} action={() => copyWithToast(identity.renamedFrom!, "Name copied")} />
+                )}
+            </Menu.MenuGroup>
+        </Menu.Menu>
+    ));
 }
 
 function VolumeControl({ label, value, disabled, title, onChange }: { label: string; value: number; disabled?: boolean; title?: string; onChange(value: number): void; }) {
@@ -291,6 +339,8 @@ function VolumeControl({ label, value, disabled, title, onChange }: { label: str
 
 interface LaneRowProps {
     lane: Lane;
+    // Server whose nicknames are shown
+    guildId: string | null;
     ms: number;
     durationMs: number;
     solo: string | null;
@@ -305,8 +355,9 @@ interface LaneRowProps {
     onSeekMs(ms: number): void;
 }
 
-function LaneRow({ lane, ms, durationMs, solo, canSolo, overlaps, blanked, markers, volume, volumeDisabled, onVolume, onSolo, onSeekMs }: LaneRowProps) {
+function LaneRow({ lane, guildId, ms, durationMs, solo, canSolo, overlaps, blanked, markers, volume, volumeDisabled, onVolume, onSolo, onSeekMs }: LaneRowProps) {
     const { participant } = lane;
+    const identity = useLiveIdentity(participant, guildId);
     const talking = isInside(lane.speaking, ms);
     const present = isInside(lane.present, ms);
     const deafened = isInside(lane.deafened, ms);
@@ -323,12 +374,17 @@ function LaneRow({ lane, ms, durationMs, solo, canSolo, overlaps, blanked, marke
 
     return (
         <div className={cl("lane", talking && "lane-talking", !present && "lane-absent", isSolo && "lane-solo")}>
-            <div className={cl("lane-info")}>
-                <Avatar lane={lane} talking={talking} />
+            <div className={cl("lane-info")} onContextMenu={e => openPersonMenu(e, participant.id, identity)}>
+                <button className={cl("lane-profile")} onClick={() => openProfile(participant.id)} title={`Open ${identity.name}'s profile`} aria-label={`Open ${identity.name}'s profile`}>
+                    <Avatar src={identity.avatar} name={identity.name} talking={talking} />
+                </button>
                 <div className={cl("lane-names")}>
                     <span className={cl("lane-name")}>
-                        {participant.name}
+                        <button className={cl("lane-name-button")} onClick={() => openProfile(participant.id)} title={`@${identity.username} · right click to copy`}>
+                            {identity.name}
+                        </button>
                         {lane.isSelf && <span className={cl("lane-you")}>you</span>}
+                        {identity.renamedFrom && <span className={cl("lane-renamed")} title="Their name when this was recorded">was {identity.renamedFrom}</span>}
                     </span>
                     <span className={cl("lane-sub")}>
                         {deafened
