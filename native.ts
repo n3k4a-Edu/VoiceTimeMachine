@@ -9,10 +9,10 @@ import { createHash } from "crypto";
 import { app, BrowserWindow, dialog, globalShortcut, IpcMainInvokeEvent, Notification, shell } from "electron";
 import addonBase64 from "file://voice_capture.node?base64";
 import { existsSync, mkdirSync, writeFileSync } from "fs";
-import { mkdir, readdir, readFile, rm, writeFile } from "fs/promises";
+import { mkdir, readdir, readFile, rm, rmdir, writeFile } from "fs/promises";
 import { basename, join } from "path";
 
-import { bufferedMs, Chunk, createBufferState, DATA_FOLDER, lastRecordedEnd, recordedMsBetween, replayPaths, saveState, trimState, WAV_HEADER_SIZE } from "./buffer";
+import { bufferedMs, Chunk, createBufferState, DATA_FOLDER, dayFolder, lastRecordedEnd, recordedMsBetween, replayPaths, saveState, trimState, WAV_HEADER_SIZE } from "./buffer";
 import { clearSpool, deleteRecovery, findRecovery, flushSpool, loadRecovery, spoolChunk, spoolEvents } from "./spool";
 import type { Participant, RecoveryInfo, ReplayConfig, ReplayEvent, ReplayMeta, ReplayStatus, ReplaySummary, Room, SaveResult } from "./types";
 
@@ -21,6 +21,10 @@ const SPOOL_INTERVAL_MS = 10_000;
 const AUTO_SAVE_CHECK_MS = 15_000;
 // Leaving voice saves the rest of the call when at least this much is left
 const AUTO_SAVE_MIN_FINAL_MS = 5_000;
+// Automatic saving keeps one file per period (an hour by default). New audio is added to its end this often,
+// so little is lost if Discord closes, without the buffer having to hold the whole period
+const AUTO_FLUSH_MS = 5 * 60_000;
+const DAY_FOLDER = /^\d{4}-\d{2}-\d{2}$/;
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 // Unbroken audio. Silence is the gap between two runs
@@ -41,6 +45,8 @@ let spoolTimer: ReturnType<typeof setInterval> | null = null;
 let autoTimer: ReturnType<typeof setInterval> | null = null;
 // Everything recorded before this was already saved by automatic saving
 let autoSavedUntil = 0;
+// The automatic replay still growing, and the clock time when it ends and the next one begins
+let autoFile: { id: string; until: number; } | null = null;
 let autoSaving: Promise<void> | null = null;
 let lastAutoSaveAt: number | null = null;
 let lastAutoSaveError: string | null = null;
@@ -126,23 +132,65 @@ function stopTimers() {
 const spoolNow = () => flushSpool(live, participants, config, autoSavedUntil);
 
 // Saves everything recorded since the last automatic save once a full part is ready, or whatever is left when `final`
+// Periods follow the clock (on the hour for hourly files) and always end at midnight, so every day is separate
+function nextBoundary(t: number, periodMs: number) {
+    const dayStart = new Date(t);
+    dayStart.setHours(0, 0, 0, 0);
+    const midnight = new Date(dayStart);
+    midnight.setDate(midnight.getDate() + 1);
+    const next = dayStart.getTime() + (Math.floor((t - dayStart.getTime()) / periodMs) + 1) * periodMs;
+    return Math.min(next, midnight.getTime());
+}
+
+// After Discord restarts (an update, a crash, closing it) recording continues in this period's file instead of starting another
+async function findPeriodFile(boundary: number, from: number) {
+    const folder = replayFolder();
+    const day = dayFolder(from);
+    let best: { id: string; createdAt: number; } | undefined;
+    for (const name of await readdir(join(folder, DATA_FOLDER, day)).catch(() => [] as string[])) {
+        const id = `${day}/${name}`;
+        try {
+            const meta: ReplayMeta = JSON.parse(await readFile(replayPaths(folder, id).meta, "utf8"));
+            if (!meta.auto || meta.recovered || meta.createdAt > from) continue;
+            if (nextBoundary(meta.startedAt, config.autoSaveMinutes * 60_000) !== boundary) continue;
+            if (!best || meta.createdAt > best.createdAt) best = { id, createdAt: meta.createdAt };
+        } catch { }
+    }
+    return best?.id;
+}
+
 async function runAutoSave(final: boolean) {
     try {
         if (capturing) poll();
         const end = capturing ? Date.now() : lastRecordedEnd(live);
-        const partMs = Math.min(config.autoSaveMinutes * 60, config.maxSeconds) * 1000;
-        if (recordedMsBetween(live, autoSavedUntil, end) < (final ? AUTO_SAVE_MIN_FINAL_MS : partMs)) return;
+        const from = Math.max(autoSavedUntil, live.recorded[0]?.start ?? end);
+        const boundary = nextBoundary(from, config.autoSaveMinutes * 60_000);
+        const partEnd = Math.min(end, boundary);
+        const crossing = end >= boundary;
+        let appendTo = autoFile?.until === boundary ? autoFile.id : undefined;
+        const pending = recordedMsBetween(live, autoSavedUntil, partEnd);
+        // The buffer must still hold the part when it is written, so small buffers flush sooner
+        const flushMs = Math.min(AUTO_FLUSH_MS, config.maxSeconds * 800);
+        if (!crossing && pending < (final ? (appendTo ? 1 : AUTO_SAVE_MIN_FINAL_MS) : flushMs)) return;
 
-        const result = await saveState(live, { config, folder: replayFolder(), participants, endMs: end, fromMs: autoSavedUntil, auto: true });
-        // A failed write is retried at the next check. Silent or empty parts are skipped for good
-        if (!result.ok && !result.code) {
-            lastAutoSaveError = result.error;
-            return;
+        if (pending > 0) {
+            appendTo ??= await findPeriodFile(boundary, from);
+            const result = await saveState(live, { config, folder: replayFolder(), participants, endMs: partEnd, fromMs: autoSavedUntil, auto: true, appendTo });
+            // A failed write is retried at the next check. Silent or empty parts are skipped for good
+            if (!result.ok && !result.code) {
+                lastAutoSaveError = result.error;
+                return;
+            }
+            if (result.ok) {
+                autoFile = { id: result.replayId, until: boundary };
+                lastAutoSaveAt = Date.now();
+            }
         }
 
-        autoSavedUntil = end;
+        autoSavedUntil = partEnd;
+        // The rest after the boundary starts the next file at the next check
+        if (crossing) autoFile = null;
         lastAutoSaveError = null;
-        if (result.ok) lastAutoSaveAt = Date.now();
         await cleanupAutoSaves();
     } catch (e) {
         lastAutoSaveError = e instanceof Error ? e.message : String(e);
@@ -157,27 +205,45 @@ function autoSave(final: boolean): Promise<void> {
     return autoSaving;
 }
 
+// Every replay id: ones in day folders ("2026-12-24/<name>") and older ones saved straight in the folder
+async function replayIds(folder: string) {
+    let entries: string[];
+    try {
+        entries = await readdir(join(folder, DATA_FOLDER));
+    } catch {
+        return [];
+    }
+    const ids = await Promise.all(entries.map(async entry => {
+        if (!DAY_FOLDER.test(entry)) return [entry];
+        return (await readdir(join(folder, DATA_FOLDER, entry)).catch(() => [] as string[])).map(name => `${entry}/${name}`);
+    }));
+    return ids.flat();
+}
+
+async function removeReplayFiles(folder: string, id: string) {
+    const paths = replayPaths(folder, id);
+    await rm(paths.wav, { force: true });
+    await rm(videoPath(id), { force: true });
+    await rm(paths.data, { recursive: true, force: true });
+    // An emptied day folder goes too
+    const day = id.includes("/") ? id.split("/")[0] : null;
+    if (day) {
+        await rmdir(join(folder, day)).catch(() => { });
+        await rmdir(join(folder, DATA_FOLDER, day)).catch(() => { });
+    }
+}
+
 // Only replays saved automatically are deleted. Anything saved by hand is kept forever
 export async function cleanupAutoSaves(_?: IpcMainInvokeEvent) {
     if (!config.autoDeleteDays) return;
 
     const folder = replayFolder();
     const cutoff = Date.now() - config.autoDeleteDays * DAY_MS;
-    let ids: string[];
-    try {
-        ids = await readdir(join(folder, DATA_FOLDER));
-    } catch {
-        return;
-    }
-
-    for (const id of ids) {
+    for (const id of await replayIds(folder)) {
         try {
-            const paths = replayPaths(folder, id);
-            const meta: ReplayMeta = JSON.parse(await readFile(paths.meta, "utf8"));
-            if (!meta.auto || meta.createdAt >= cutoff) continue;
-            await rm(paths.wav, { force: true });
-            await rm(videoPath(id), { force: true });
-            await rm(paths.data, { recursive: true, force: true });
+            const meta: ReplayMeta = JSON.parse(await readFile(replayPaths(folder, id).meta, "utf8"));
+            if (!meta.auto || meta.createdAt >= cutoff || id === autoFile?.id) continue;
+            await removeReplayFiles(folder, id);
         } catch { }
     }
 }
@@ -346,12 +412,7 @@ export async function discardRecovery(_: IpcMainInvokeEvent) {
 
 export async function listReplays(_: IpcMainInvokeEvent): Promise<ReplaySummary[]> {
     const folder = replayFolder();
-    let ids: string[];
-    try {
-        ids = await readdir(join(folder, DATA_FOLDER));
-    } catch {
-        return [];
-    }
+    const ids = await replayIds(folder);
 
     const summaries = await Promise.all(ids.map(async id => {
         try {
@@ -371,6 +432,7 @@ export async function listReplays(_: IpcMainInvokeEvent): Promise<ReplaySummary[
                 title: rooms.map(r => r.channelName).join(" → "),
                 guildName: [...new Set(rooms.map(r => r.guildName).filter(Boolean))].join(", "),
                 guilds,
+                startedAt: meta.startedAt ?? meta.createdAt - meta.durationMs,
                 createdAt: meta.createdAt,
                 durationMs: meta.durationMs,
                 participantCount: meta.participants.length,
@@ -442,10 +504,8 @@ export async function saveSound(_: IpcMainInvokeEvent, fileName: string, data: U
 }
 
 export async function deleteReplay(_: IpcMainInvokeEvent, id: string) {
-    const paths = replayPaths(replayFolder(), id);
-    await rm(paths.wav, { force: true });
-    await rm(videoPath(id), { force: true });
-    await rm(paths.data, { recursive: true, force: true });
+    if (id === autoFile?.id) autoFile = null;
+    await removeReplayFiles(replayFolder(), id);
 }
 
 export function showReplay(_: IpcMainInvokeEvent, id: string) {
@@ -508,5 +568,6 @@ export async function shutdown(_: IpcMainInvokeEvent) {
     await stop(_);
     Object.assign(live, createBufferState());
     autoSavedUntil = 0;
+    autoFile = null;
     await clearSpool();
 }
