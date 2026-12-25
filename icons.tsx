@@ -1,0 +1,43 @@
+/*
+ * VoiceTimeMachine, a Vencord plugin
+ * Copyright (c) 2026 N3K4A
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
+
+import type { ReactNode, SVGProps } from "react";
+
+type IconProps = SVGProps<SVGSVGElement> & { size?: number; };
+
+function Icon({ size = 18, children, ...props }: IconProps & { children: ReactNode; }) {
+    return (
+        <svg width={size} height={size} viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" {...props}>
+            {children}
+        </svg>
+    );
+}
+
+export const PlayIcon = (props: IconProps) => <Icon {...props}><path d="M8 5.14v13.72a1 1 0 0 0 1.5.86l11.04-6.86a1 1 0 0 0 0-1.72L9.5 4.28A1 1 0 0 0 8 5.14Z" /></Icon>;
+
+export const PauseIcon = (props: IconProps) => <Icon {...props}><path d="M6 4h4v16H6zM14 4h4v16h-4z" /></Icon>;
+
+export const ReplayIcon = (props: IconProps) => <Icon {...props}><path d="M12 2a10 10 0 1 1-9.95 11h2.02A8 8 0 1 0 6.34 6.34L9 9H2V2l2.93 2.93A9.97 9.97 0 0 1 12 2Z" /></Icon>;
+
+export const SaveIcon = (props: IconProps) => <Icon {...props}><path d="M12 3a1 1 0 0 1 1 1v9.59l3.3-3.3a1 1 0 1 1 1.4 1.42l-5 5a1 1 0 0 1-1.4 0l-5-5a1 1 0 1 1 1.4-1.42l3.3 3.3V4a1 1 0 0 1 1-1ZM4 18a1 1 0 0 1 1 1v1h14v-1a1 1 0 1 1 2 0v2a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1v-2a1 1 0 0 1 1-1Z" /></Icon>;
+
+export const ClockIcon = (props: IconProps) => <Icon {...props}><path d="M12 2a10 10 0 1 1 0 20 10 10 0 0 1 0-20Zm0 2a8 8 0 1 0 0 16 8 8 0 0 0 0-16Zm0 2a1 1 0 0 1 1 1v4.59l2.7 2.7a1 1 0 0 1-1.4 1.42l-3-3A1 1 0 0 1 11 12V7a1 1 0 0 1 1-1Z" /></Icon>;
+
+export const FolderIcon = (props: IconProps) => <Icon {...props}><path d="M3 6a2 2 0 0 1 2-2h4.17a2 2 0 0 1 1.42.59L12 6h7a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6Z" /></Icon>;
+
+export const FileIcon = (props: IconProps) => <Icon {...props}><path d="M6 2h8l6 6v12a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2Zm7 1.5V9h5.5L13 3.5ZM9 12v6l5-3-5-3Z" /></Icon>;
+
+export const SettingsIcon = (props: IconProps) => <Icon {...props}><path d="M10.56 1.1c-.46.1-.8.47-.88.93l-.33 1.97c-.6.22-1.15.54-1.65.94l-1.88-.7a1 1 0 0 0-1.2.42L3.18 7.34a1 1 0 0 0 .22 1.27l1.55 1.27a7.4 7.4 0 0 0 0 1.9L3.4 13.07a1 1 0 0 0-.22 1.27l1.44 2.68a1 1 0 0 0 1.2.42l1.88-.7c.5.4 1.05.72 1.65.94l.33 1.97a1 1 0 0 0 .99.84h2.88a1 1 0 0 0 .99-.84l.33-1.97c.6-.22 1.15-.54 1.65-.94l1.88.7a1 1 0 0 0 1.2-.42l1.44-2.68a1 1 0 0 0-.22-1.27l-1.55-1.27a7.4 7.4 0 0 0 0-1.9l1.55-1.27a1 1 0 0 0 .22-1.27l-1.44-2.68a1 1 0 0 0-1.2-.42l-1.88.7a6.99 6.99 0 0 0-1.65-.94l-.33-1.97a1 1 0 0 0-.99-.84h-2.88l-.24.03ZM12 9a3 3 0 1 1 0 6 3 3 0 0 1 0-6Z" /></Icon>;
+
+export const MicOffIcon = (props: IconProps) => <Icon {...props}><path d="M3.7 2.3a1 1 0 0 0-1.4 1.4l18 18a1 1 0 0 0 1.4-1.4l-4.12-4.12A7 7 0 0 0 19 11a1 1 0 1 0-2 0c0 .97-.25 1.88-.68 2.67l-1.5-1.5c.12-.37.18-.76.18-1.17V6a4 4 0 0 0-7.65-1.64L3.7 2.3ZM5 11a1 1 0 1 1 2 0 5 5 0 0 0 7.2 4.5l1.48 1.47A7 7 0 0 1 13 17.93V20h3a1 1 0 1 1 0 2H8a1 1 0 1 1 0-2h3v-2.07A7 7 0 0 1 5 11Zm3-.17 4.12 4.12A4 4 0 0 1 8 11v-.17Z" /></Icon>;
+
+export const DeafenIcon = (props: IconProps) => <Icon {...props}><path d="M3.7 2.3a1 1 0 0 0-1.4 1.4l18 18a1 1 0 0 0 1.4-1.4L18.56 17.2c.28-.36.44-.8.44-1.2v-4a7 7 0 0 0-11.36-5.48L6.2 5.08A9 9 0 0 1 21 12v4a3 3 0 0 1-.6 1.8l-1.85-1.85-.05-.05L3.7 2.3ZM3 12c0-1.16.22-2.27.62-3.29l1.6 1.6A7 7 0 0 0 5 12h2a2 2 0 0 1 2 2v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-6Z" /></Icon>;
+
+export const JoinIcon = (props: IconProps) => <Icon {...props}><path d="M12 4 4 14h5v6h6v-6h5l-8-10Z" /></Icon>;
+
+export const LeaveIcon = (props: IconProps) => <Icon {...props}><path d="M12 20 4 10h5V4h6v6h5l-8 10Z" /></Icon>;
+
+export const TrashIcon = (props: IconProps) => <Icon {...props}><path d="M9 3a1 1 0 0 0-1 1v1H4a1 1 0 0 0 0 2h1v12a3 3 0 0 0 3 3h8a3 3 0 0 0 3-3V7h1a1 1 0 1 0 0-2h-4V4a1 1 0 0 0-1-1H9Zm1 6a1 1 0 0 1 1 1v7a1 1 0 1 1-2 0v-7a1 1 0 0 1 1-1Zm4 0a1 1 0 0 1 1 1v7a1 1 0 1 1-2 0v-7a1 1 0 0 1 1-1Z" /></Icon>;
