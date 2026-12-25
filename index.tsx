@@ -19,6 +19,7 @@ import { onMessageCreate, onMessageDelete, onMessageUpdate, onReaction, onTyping
 import { blobToDataUrl, onSoundboard, onSpeaking, onStreamWatch, onVoiceStateUpdates, setEventChannel, SoundboardEffect, startEvents, stopEvents } from "./events";
 import { ClockIcon, FileIcon, FolderIcon, ReplayIcon, SaveIcon, SettingsIcon, TrashIcon } from "./icons";
 import { Native } from "./ipc";
+import { startMediaWatch, stopMediaWatch } from "./media";
 import { startMic, stopMic } from "./mic";
 import managedStyle from "./style.css?managed";
 import type { ReplayStatus, SaveResult } from "./types";
@@ -514,6 +515,7 @@ const plugin = definePlugin({
         running = true;
         voiceChannelId = SelectedChannelStore.getVoiceChannelId() ?? null;
         startEvents({ pushEvents: Native.pushEvents, pushParticipants: Native.pushParticipants });
+        startMediaWatch();
         applyHotkey();
         syncCapture();
         statusTimer = setInterval(refreshStatus, 1000);
@@ -525,6 +527,7 @@ const plugin = definePlugin({
         if (statusTimer) clearInterval(statusTimer);
         statusTimer = null;
         stopMic();
+        stopMediaWatch();
         stopEvents();
         Native.shutdown();
         status = null;
