@@ -11,6 +11,15 @@ export interface Segment {
     end: number;
 }
 
+export interface SoundboardPlay {
+    t: number;
+    soundId: string;
+    name: string;
+    emoji: string | null;
+    emojiId: string | null;
+    volume: number;
+}
+
 export interface Lane {
     participant: Participant;
     isSelf: boolean;
@@ -18,12 +27,20 @@ export interface Lane {
     muted: Segment[];
     deafened: Segment[];
     present: Segment[];
+    // Screen sharing and camera, from the voice state
+    streaming: Segment[];
+    camera: Segment[];
+    // Audio from their screen share playing, and when you watched it (only then is it in the recording)
+    screenAudio: Segment[];
+    watched: Segment[];
+    soundboard: SoundboardPlay[];
     joins: number[];
     leaves: number[];
     talkMs: number;
 }
 
-type SegmentKey = "speaking" | "muted" | "deafened" | "present";
+type SegmentKey = "speaking" | "muted" | "deafened" | "present" | "streaming" | "camera" | "screenAudio" | "watched";
+const SEGMENT_KEYS: SegmentKey[] = ["speaking", "muted", "deafened", "present", "streaming", "camera", "screenAudio", "watched"];
 
 // Short pauses inside a sentence would otherwise split one turn into many tiny bars
 const MERGE_GAP_MS = 350;
@@ -35,6 +52,16 @@ export function formatTime(ms: number) {
 
 export function formatDate(timestamp: number) {
     return new Date(timestamp).toLocaleString(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
+}
+
+// Volume key for a person's screen share audio, next to their user id for their voice
+export const screenKey = (userId: string) => `screen:${userId}`;
+// Volume key shared by every soundboard sound
+export const SOUNDBOARD_KEY = "soundboard";
+
+// When a soundboard sound is audible, using its length once known
+export function soundboardSegments(lanes: Lane[], durations: Record<string, number>, fallbackMs: number) {
+    return mergeSegments(lanes.flatMap(l => l.soundboard.map(s => ({ start: s.t, end: s.t + (durations[s.soundId] ?? fallbackMs) }))), 0);
 }
 
 export const isInside = (segments: Segment[], ms: number) => segments.some(s => ms >= s.start && ms < s.end);
@@ -92,7 +119,7 @@ export function buildLanes(meta: ReplayMeta): Lane[] {
             lane = {
                 participant: participants.get(userId) ?? { id: userId, name: "Unknown user", username: userId, avatar: null },
                 isSelf: userId === meta.selfId,
-                speaking: [], muted: [], deafened: [], present: [],
+                speaking: [], muted: [], deafened: [], present: [], streaming: [], camera: [], screenAudio: [], watched: [], soundboard: [],
                 joins: [], leaves: [], talkMs: 0
             };
             lanes.set(userId, lane);
@@ -117,6 +144,19 @@ export function buildLanes(meta: ReplayMeta): Lane[] {
             toggle(lane, "speaking", event.on, event.t);
             continue;
         }
+        if (event.type === "screen-audio") {
+            toggle(lane, "screenAudio", event.on, event.t);
+            continue;
+        }
+        if (event.type === "watching") {
+            toggle(lane, "watched", event.on, event.t);
+            continue;
+        }
+        if (event.type === "soundboard") {
+            const { t, soundId, name, emoji, emojiId, volume } = event;
+            lane.soundboard.push({ t, soundId, name, emoji, emojiId, volume });
+            continue;
+        }
 
         const wasPresent = open.get(event.userId)!.present != null;
         if (event.inChannel && !wasPresent && event.t > 0) lane.joins.push(event.t);
@@ -125,6 +165,8 @@ export function buildLanes(meta: ReplayMeta): Lane[] {
         toggle(lane, "present", event.inChannel, event.t);
         toggle(lane, "muted", event.inChannel && (event.mute || event.selfMute), event.t);
         toggle(lane, "deafened", event.inChannel && (event.deaf || event.selfDeaf), event.t);
+        toggle(lane, "streaming", event.inChannel && event.stream, event.t);
+        toggle(lane, "camera", event.inChannel && event.video, event.t);
         if (!event.inChannel) toggle(lane, "speaking", false, event.t);
     }
 
@@ -132,10 +174,11 @@ export function buildLanes(meta: ReplayMeta): Lane[] {
 
     for (const lane of lanes.values()) {
         const opened = open.get(lane.participant.id)!;
-        for (const key of ["speaking", "muted", "deafened", "present"] as SegmentKey[]) {
+        for (const key of SEGMENT_KEYS) {
             if (opened[key] != null && meta.durationMs > opened[key]!) lane[key].push({ start: opened[key]!, end: meta.durationMs });
         }
         lane.speaking = mergeSegments(lane.speaking);
+        lane.screenAudio = mergeSegments(lane.screenAudio);
         lane.talkMs = lane.speaking.reduce((sum, s) => sum + s.end - s.start, 0);
     }
 
