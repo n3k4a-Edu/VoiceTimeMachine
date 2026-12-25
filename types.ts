@@ -25,11 +25,19 @@ export interface Participant {
     avatar: string | null;
 }
 
+export interface Room {
+    t: number;
+    channelId: string;
+    guildName: string;
+    channelName: string;
+}
+
 export interface ReplayConfig {
     maxSeconds: number;
     saveFolder: string;
     trimSilence: boolean;
     micVolume: number;
+    channelId: string | null;
     guildName: string;
     channelName: string;
     selfId: string;
@@ -38,6 +46,7 @@ export interface ReplayConfig {
 export interface ReplayMeta {
     version: 1;
     id: string;
+    // The last room of the replay. `rooms` has every room when the replay spans several
     guildName: string;
     channelName: string;
     createdAt: number;
@@ -51,15 +60,20 @@ export interface ReplayMeta {
     events: ReplayEvent[];
     // Ranges where Discord audio was silenced because the replay viewer itself was playing and would have been recorded
     blanked?: { start: number; end: number; }[];
+    rooms?: Room[];
+    // Points where you were out of voice. That time is cut from the audio, so `t` is where the audio continues
+    gaps?: { t: number; durationMs: number; }[];
+    recovered?: boolean;
 }
 
 export interface ReplaySummary {
     id: string;
+    title: string;
     guildName: string;
-    channelName: string;
     createdAt: number;
     durationMs: number;
     participantCount: number;
+    recovered: boolean;
 }
 
 export interface SaveResult {
@@ -71,6 +85,12 @@ export interface SaveResult {
     error?: string;
 }
 
+export interface RecoveryInfo {
+    seconds: number;
+    label: string;
+    closedAt: number;
+}
+
 export interface ReplayStatus {
     capturing: boolean;
     error: string | null;
@@ -78,4 +98,5 @@ export interface ReplayStatus {
     maxSeconds: number;
     lastSave: SaveResult | null;
     hotkeyError: string | null;
+    recovery: RecoveryInfo | null;
 }
