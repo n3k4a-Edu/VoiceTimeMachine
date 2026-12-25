@@ -26,7 +26,9 @@ export interface VideoQuality {
     // The picture only changes when someone talks, joins, leaves or the clock ticks, so only those moments become frames.
     // They are snapped to 1000 / fps ms, so a higher fps makes talking rings follow the voice more closely
     fps: number;
-    videoBitrate: number;
+    // VP9 quantizer, 0 (best) to 63. Every frame gets the same quality however long it stays on screen, which a bitrate
+    // target can't do here: frames are sparse, so it would starve each one to a few KB
+    quantizer: number;
     // null picks the best quality that still fits the upload limit
     audioBitrate: number | null;
 }
@@ -1162,7 +1164,7 @@ export async function exportVideo(options: ExportOptions): Promise<ExportResult>
     };
 
     // Video
-    const videoConfig: VideoEncoderConfig = { codec: "vp8", width: canvas.width, height: canvas.height, bitrate: quality.videoBitrate, framerate: quality.fps, latencyMode: "quality" };
+    const videoConfig: VideoEncoderConfig = { codec: "vp09.00.40.08", width: canvas.width, height: canvas.height, bitrateMode: "quantizer", framerate: quality.fps, latencyMode: "quality", contentHint: "text" };
     if (!(await VideoEncoder.isConfigSupported(videoConfig)).supported) throw new Error(`This Discord version cannot encode ${quality.height}p video. Try a lower resolution`);
 
     const frames: MuxFrame[] = [];
@@ -1188,7 +1190,8 @@ export async function exportVideo(options: ExportOptions): Promise<ExportResult>
         const frame = new VideoFrame(canvas, { timestamp: (t - startMs) * 1000, duration: (next - t) * 1000 });
         const keyFrame = t >= nextKey;
         if (keyFrame) nextKey = t + KEYFRAME_EVERY_MS;
-        videoEncoder.encode(frame, { keyFrame });
+        // TypeScript's DOM types predate per-codec encode options
+        videoEncoder.encode(frame, { keyFrame, vp9: { quantizer: quality.quantizer } } as VideoEncoderEncodeOptions);
         frame.close();
 
         if (i % 25 === 0) {
@@ -1246,7 +1249,7 @@ export async function exportVideo(options: ExportOptions): Promise<ExportResult>
     onProgress("Packing video", 0.98);
     const head: Uint8Array = opusHead ?? defaultOpusHead();
     const preSkip = new DataView(head.buffer, head.byteOffset, head.byteLength).getUint16(10, true);
-    const blob = muxWebM({ width: canvas.width, height: canvas.height, videoCodec: "V_VP8", opusHead: head, codecDelayNs: preSkip / SAMPLE_RATE * 1e9, durationMs, frames });
+    const blob = muxWebM({ width: canvas.width, height: canvas.height, videoCodec: "V_VP9", opusHead: head, codecDelayNs: preSkip / SAMPLE_RATE * 1e9, durationMs, frames });
 
     onProgress("Done", 1);
     return { blob, durationMs, audioBitrate };
