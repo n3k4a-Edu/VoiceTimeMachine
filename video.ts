@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
-import { DEAFEN_PATH, MIC_OFF_PATH, VOICE_CHANNEL_PATH } from "./icons";
+import { DEAFEN_PATH, MIC_OFF_PATH, SCREEN_PATH, VOICE_CHANNEL_PATH } from "./icons";
 import { resolveIdentity } from "./identity";
 import { DEFAULT_SOUND_MS } from "./soundboard";
 import { formatTime, isInside, Lane, mergeSegments, screenKey, Segment, SOUNDBOARD_KEY, soundboardSegments } from "./timeline";
@@ -25,7 +25,8 @@ const MAX_AUDIO_BITRATE = 64_000;
 // WebM container overhead and rounding, kept out of the upload budget
 const OVERHEAD = 0.03;
 const GAIN_BLOCK = 480;
-const FEED_ITEMS = 7;
+const FEED_ITEMS = 8;
+const FEED_BOTTOM = 590;
 const FONT = "\"gg sans\", \"Noto Sans\", \"Helvetica Neue\", Arial, sans-serif";
 
 const COLORS = {
@@ -217,7 +218,7 @@ export async function exportVideo(options: ExportOptions): Promise<ExportResult>
     })));
     const guildIcons = new Map(await Promise.all(rooms.map(async r => [r.channelId + r.t, await loadImage(r.guildIcon)] as const)));
 
-    const icons = { micOff: new Path2D(MIC_OFF_PATH), deafen: new Path2D(DEAFEN_PATH), voice: new Path2D(VOICE_CHANNEL_PATH) };
+    const icons = { micOff: new Path2D(MIC_OFF_PATH), deafen: new Path2D(DEAFEN_PATH), voice: new Path2D(VOICE_CHANNEL_PATH), screen: new Path2D(SCREEN_PATH) };
     const activity = mergeSegments(lanes.flatMap(l => l.speaking), 0);
     const feed = buildFeed(lanes, rooms, names, meta.durationMs);
     // Time out of voice is cut from the audio, so the wall clock jumps forward at each gap
@@ -272,7 +273,6 @@ export async function exportVideo(options: ExportOptions): Promise<ExportResult>
         // Like Discord, a screen share gets its own tile right after the person sharing it
         const tiles = present.flatMap(lane => isInside(lane.streaming, t) ? [{ lane, screen: false }, { lane, screen: true }] : [{ lane, screen: false }]);
         const shown = tiles.slice(0, tiles.length > 16 ? 15 : 16);
-        const hidden = new Set(tiles.slice(shown.length).filter(tile => !tile.screen).map(tile => tile.lane)).size;
         if (!shown.length) {
             ctx.textAlign = "center";
             ctx.fillStyle = COLORS.subtle;
@@ -414,7 +414,7 @@ export async function exportVideo(options: ExportOptions): Promise<ExportResult>
             ctx.textAlign = "center";
             ctx.fillStyle = COLORS.muted;
             ctx.font = `700 28px ${FONT}`;
-            ctx.fillText(hidden ? `+${hidden}` : "+ screens", x + tileW / 2, y + tileH / 2 + 10);
+            ctx.fillText(`+${tiles.length - shown.length}`, x + tileW / 2, y + tileH / 2 + 10);
         }
 
         // Activity feed: what happened most recently, with the real time it happened
@@ -424,20 +424,25 @@ export async function exportVideo(options: ExportOptions): Promise<ExportResult>
         ctx.font = `700 13px ${FONT}`;
         ctx.fillText("ACTIVITY", feedX, 148);
         const recent = feed.filter(f => f.t <= t).slice(-FEED_ITEMS).reverse();
-        recent.forEach((item, i) => {
-            const y = 176 + i * 58;
-            roundRect(ctx, feedX, y, 290, 48, 10);
+        // Long lines wrap instead of being cut, so items grow and fewer fit when names are long
+        let feedY = 166;
+        for (const item of recent) {
+            ctx.font = `600 15px ${FONT}`;
+            const lines = wrapText(ctx, item.text, 266, 2);
+            const height = 30 + lines.length * 19;
+            if (feedY + height > FEED_BOTTOM) break;
+            roundRect(ctx, feedX, feedY, 290, height, 10);
             ctx.fillStyle = COLORS.panel;
             ctx.fill();
             ctx.fillStyle = item.color;
-            ctx.fillRect(feedX, y + 10, 3, 28);
+            ctx.fillRect(feedX, feedY + 10, 3, height - 20);
             ctx.fillStyle = COLORS.text;
-            ctx.font = `600 15px ${FONT}`;
-            ctx.fillText(fitText(ctx, item.text, 260), feedX + 14, y + 21);
+            lines.forEach((line, i) => ctx.fillText(line, feedX + 14, feedY + 21 + i * 19));
             ctx.fillStyle = COLORS.subtle;
             ctx.font = `500 12px ${FONT}`;
-            ctx.fillText(new Date(wallClock(item.t)).toLocaleTimeString(), feedX + 14, y + 39);
-        });
+            ctx.fillText(new Date(wallClock(item.t)).toLocaleTimeString(), feedX + 14, feedY + 21 + (lines.length - 1) * 19 + 18);
+            feedY += height + 8;
+        }
         if (!recent.length) {
             ctx.fillStyle = COLORS.subtle;
             ctx.font = `500 14px ${FONT}`;
