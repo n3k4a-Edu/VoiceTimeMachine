@@ -82,6 +82,7 @@ const settings = definePluginSettings({
     }
 });
 
+let running = false;
 let voiceChannelId: string | null = null;
 let status: ReplayStatus | null = null;
 let statusTimer: ReturnType<typeof setInterval> | null = null;
@@ -115,7 +116,16 @@ async function applyHotkey() {
     if (error) showToast({ text: `Voice Time Machine: ${error}`, variant: "critical" });
 }
 
-async function syncCapture() {
+let syncQueue = Promise.resolve();
+
+// Voice events and setting changes often arrive together. Running syncs one at a time prevents opening the mic or capture twice
+function syncCapture() {
+    syncQueue = syncQueue.then(syncCaptureNow).catch(e => logger.error("Failed to update capture", e));
+    return syncQueue;
+}
+
+async function syncCaptureNow() {
+    if (!running) return;
     pushConfig();
 
     const shouldRecord = settings.store.recordMode === "always" || voiceChannelId != null;
@@ -126,6 +136,7 @@ async function syncCapture() {
     }
 
     const result = await Native.start();
+    if (!running) return;
     if (!result.ok) {
         logger.error("Capture failed to start:", result.error);
         showToast({ text: `Voice Time Machine could not start: ${result.error}`, variant: "critical" });
@@ -325,6 +336,7 @@ export default definePlugin({
     },
 
     start() {
+        running = true;
         voiceChannelId = SelectedChannelStore.getVoiceChannelId() ?? null;
         applyHotkey();
         syncCapture();
@@ -332,6 +344,7 @@ export default definePlugin({
     },
 
     stop() {
+        running = false;
         if (statusTimer) clearInterval(statusTimer);
         statusTimer = null;
         stopMic();
