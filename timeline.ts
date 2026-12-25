@@ -69,7 +69,7 @@ export function padSegments(segments: Segment[], before: number, after: number) 
 export function subtract(segments: Segment[], remove: Segment[]) {
     const result: Segment[] = [];
     for (const segment of segments) {
-        let start = segment.start;
+        let { start } = segment;
         for (const r of remove) {
             if (r.end <= start || r.start >= segment.end) continue;
             if (r.start > start) result.push({ start, end: r.start });

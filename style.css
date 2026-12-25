@@ -1,7 +1,22 @@
 .vc-vr-modal {
+    --vr-accent: var(--brand-500);
+    --vr-panel: var(--background-base-lower);
+    --vr-ring-gap: var(--background-base-lower);
+
     width: min(1080px, 94vw);
     max-width: none;
     max-height: 88vh;
+}
+
+/* Discord's custom (Nitro) themes paint a gradient behind translucent surfaces. Follow it instead of the flat modal color */
+.custom-theme-background .vc-vr-modal {
+    --vr-accent: var(--custom-theme-background);
+    --vr-panel: color-mix(in oklab, var(--custom-theme-base-color) 55%, transparent);
+    --vr-ring-gap: var(--custom-theme-base-color);
+
+    background:
+        linear-gradient(color-mix(in oklab, var(--custom-theme-base-color) 82%, transparent), color-mix(in oklab, var(--custom-theme-base-color) 82%, transparent)),
+        var(--custom-theme-background);
 }
 
 .vc-vr-title {
@@ -140,7 +155,7 @@
     padding: 10px 14px;
     border: 1px solid var(--border-subtle);
     border-radius: 12px;
-    background: var(--background-base-lower);
+    background: var(--vr-panel);
 }
 
 .vc-vr-play {
@@ -151,7 +166,7 @@
     height: 40px;
     border: none;
     border-radius: 50%;
-    background: var(--brand-500);
+    background: var(--vr-accent);
     color: #fff;
     cursor: pointer;
     transition: filter 120ms ease, transform 80ms ease;
@@ -197,10 +212,12 @@
     transform: translateY(-50%);
 }
 
+/* Full width and clipped, so a gradient accent stays fixed along the rail instead of squeezing with progress */
 .vc-vr-seek-fill {
-    width: calc(var(--vr-progress, 0) * 100%);
+    width: 100%;
     height: 100%;
-    background: var(--brand-500);
+    clip-path: inset(0 calc((1 - var(--vr-progress, 0)) * 100%) 0 0);
+    background: var(--vr-accent);
 }
 
 .vc-vr-seek-thumb {
@@ -262,7 +279,7 @@
     overflow: hidden;
     border: 1px solid var(--border-subtle);
     border-radius: 12px;
-    background: var(--background-base-lower);
+    background: var(--vr-panel);
 }
 
 .vc-vr-axis,
@@ -348,7 +365,7 @@
 }
 
 .vc-vr-avatar-talking {
-    box-shadow: 0 0 0 2px var(--background-base-lower), 0 0 0 4px var(--status-positive);
+    box-shadow: 0 0 0 2px var(--vr-ring-gap), 0 0 0 4px var(--status-positive);
 }
 
 .vc-vr-lane-names {
@@ -371,7 +388,7 @@
     margin-left: 6px;
     padding: 1px 5px;
     border-radius: 4px;
-    background: var(--brand-500);
+    background: var(--vr-accent);
     font-size: 10px;
     font-weight: 600;
     color: #fff;
@@ -407,7 +424,7 @@
 
 .vc-vr-solo[aria-pressed="true"] {
     border-color: transparent;
-    background: var(--brand-500);
+    background: var(--vr-accent);
     color: #fff;
 }
 
