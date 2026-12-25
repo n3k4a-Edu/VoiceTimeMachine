@@ -136,8 +136,8 @@ function stopPolling() {
     pollTimer = null;
 }
 
-export async function start(_: IpcMainInvokeEvent) {
-    if (capturing) return { ok: true };
+export async function start(_: IpcMainInvokeEvent): Promise<{ ok: boolean; fresh?: boolean; error?: string; }> {
+    if (capturing) return { ok: true, fresh: false };
 
     try {
         await loadAddon().open(process.pid);
@@ -155,7 +155,7 @@ export async function start(_: IpcMainInvokeEvent) {
     sessionStart = Date.now();
     sessionEnd = 0;
     pollTimer = setInterval(poll, POLL_INTERVAL_MS);
-    return { ok: true };
+    return { ok: true, fresh: true };
 }
 
 // The buffer is kept after stopping so the last moments of a call can still be saved after leaving it
