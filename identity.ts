@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
-import { GuildMemberStore, UserStore } from "@webpack/common";
+import { GuildMemberStore, useEffect, UserStore, UserUtils, useStateFromStores } from "@webpack/common";
 
 import type { Participant } from "./types";
 
@@ -33,4 +33,17 @@ export function resolveIdentity(participant: Participant, guildId: string | null
         avatar: user.getAvatarURL(guildId ?? undefined, avatarSize, false),
         renamedFrom: name !== participant.name && participant.name !== "Unknown user" ? participant.name : null
     };
+}
+
+// Subscribes to the stores so the lane updates when Discord loads the account, then resolves it like the video export does
+export function useLiveIdentity(participant: Participant, guildId: string | null): LiveIdentity {
+    useStateFromStores([UserStore], () => UserStore.getUser(participant.id));
+    useStateFromStores([GuildMemberStore], () => guildId ? GuildMemberStore.getMember(guildId, participant.id) : null);
+
+    useEffect(() => {
+        // Not cached when you share no server with them anymore, so ask the API. The store update re-renders this
+        if (!UserStore.getUser(participant.id) && /^\d{15,}$/.test(participant.id)) UserUtils.getUser(participant.id).catch(() => { });
+    }, [participant.id]);
+
+    return resolveIdentity(participant, guildId);
 }
