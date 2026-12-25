@@ -6,11 +6,13 @@
 
 import type { ReactNode, SVGProps } from "react";
 
-type IconProps = SVGProps<SVGSVGElement> & { size?: number; };
+type IconProps = Omit<SVGProps<SVGSVGElement>, "color"> & { size?: number | string; color?: string; };
 
-function Icon({ size = 18, children, ...props }: IconProps & { children: ReactNode; }) {
+// Discord menus pass size as a token like "refresh_sm" and a color token, so only numeric sizes are used and color is ignored
+function Icon({ size, color: _color, children, ...props }: IconProps & { children: ReactNode; }) {
+    const px = typeof size === "number" ? size : 18;
     return (
-        <svg width={size} height={size} viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" {...props}>
+        <svg width={px} height={px} viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" {...props}>
             {children}
         </svg>
     );
