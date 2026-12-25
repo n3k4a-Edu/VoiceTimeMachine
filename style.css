@@ -236,7 +236,91 @@
 .vc-vr-tracks {
     display: flex;
     flex-shrink: 0;
-    gap: 12px;
+    align-items: center;
+    gap: 8px;
+    width: 230px;
+}
+
+.vc-vr-tracks-label {
+    flex-shrink: 0;
+    font-size: 13px;
+    color: var(--text-muted);
+}
+
+.vc-vr-volume {
+    display: flex;
+    flex: 1;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+}
+
+.vc-vr-volume-disabled {
+    opacity: 0.4;
+}
+
+.vc-vr-volume-mute {
+    display: grid;
+    flex-shrink: 0;
+    place-items: center;
+    width: 22px;
+    height: 22px;
+    padding: 0;
+    border: none;
+    border-radius: 4px;
+    background: transparent;
+    color: var(--text-muted);
+    cursor: pointer;
+}
+
+.vc-vr-volume-mute:hover:not(:disabled) {
+    background: var(--background-mod-normal);
+    color: var(--text-default);
+}
+
+.vc-vr-volume-mute[aria-pressed="true"] {
+    color: var(--status-danger);
+}
+
+/* The filled part shows the accent (a gradient under custom themes), the rest is covered by a flat rail color */
+.vc-vr-volume input[type="range"] {
+    flex: 1;
+    min-width: 50px;
+    height: 4px;
+    margin: 0;
+    border-radius: 2px;
+    background:
+        linear-gradient(to right, transparent var(--vr-volume), var(--background-mod-strong) var(--vr-volume)),
+        var(--vr-accent);
+    cursor: pointer;
+    appearance: none;
+}
+
+.vc-vr-volume input[type="range"]:disabled {
+    cursor: not-allowed;
+}
+
+.vc-vr-volume input[type="range"]::-webkit-slider-thumb {
+    width: 12px;
+    height: 12px;
+    border-radius: 50%;
+    background: #fff;
+    box-shadow: 0 1px 3px rgb(0 0 0 / 40%);
+    appearance: none;
+}
+
+.vc-vr-volume input[type="range"]:focus-visible {
+    outline: 2px solid var(--border-focus);
+    outline-offset: 4px;
+}
+
+.vc-vr-volume-value {
+    flex-shrink: 0;
+    min-width: 34px;
+    font-size: 11px;
+    color: var(--text-muted);
+    text-align: right;
+    font-variant-numeric: tabular-nums;
 }
 
 .vc-vr-track-toggle {
