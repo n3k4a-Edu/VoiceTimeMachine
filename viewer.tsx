@@ -726,6 +726,7 @@ function ReplayList({ replays, selected, onSelect }: { replays: ReplaySummary[] 
                     <span className={cl("list-text")}>
                         <span className={cl("list-channel")}>
                             {replay.recovered && <span className={cl("badge")}>Recovered</span>}
+                            {replay.auto && !replay.recovered && <span className={cl("badge", "badge-auto")} title="Saved automatically. Deleted after the time set in the settings">Auto</span>}
                             {replay.title}
                         </span>
                         <span className={cl("list-guild")}>{replay.guildName || "Direct call"}</span>

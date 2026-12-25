@@ -401,5 +401,6 @@ export async function shutdown(_: IpcMainInvokeEvent) {
     setHotkey(_, "");
     await stop(_);
     Object.assign(live, createBufferState());
+    autoSavedUntil = 0;
     await clearSpool();
 }
