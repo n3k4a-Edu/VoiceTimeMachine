@@ -625,6 +625,8 @@ function Player({ data, onDeleted, onShowPerson }: { data: LoadedReplay; onDelet
         if (!soloLane) return [];
         return intersect(soloLane.speaking, othersSpeaking(soloLane, lanes, extraSounds));
     }, [soloLane, lanes, extraSounds]);
+    // Solo segments are padded, so only the talking inside them counts
+    const soloPlayedMs = soloLane ? intersect(soloLane.speaking, soloSegments).reduce((sum, s) => sum + s.end - s.start, 0) : 0;
     // Your own voice is not in the mix (Discord never plays it back), so only other people decide the mix volume
     const audibleLanes = useMemo(
         () => lanes.filter(l => !l.isSelf).flatMap(l => [
@@ -835,7 +837,7 @@ function Player({ data, onDeleted, onShowPerson }: { data: LoadedReplay; onDelet
                             : includeOverlaps
                                 ? <>Solo: <b>{soloLane.participant.name}</b>. All their turns play, so you will hear others in the yellow parts.</>
                                 : soloSegments.length
-                                    ? <>Solo: <b>{soloLane.participant.name}</b> alone. {formatTime(soloSegments.reduce((sum, s) => sum + s.end - s.start, 0))} of {formatTime(soloLane.talkMs)} plays; yellow parts are skipped because others talked over them.</>
+                                    ? <>Solo: <b>{soloLane.participant.name}</b> alone. {soloOverlaps.length ? `${formatTime(soloPlayedMs)} of ${formatTime(soloLane.talkMs)} plays; yellow parts are skipped because others talked over them.` : "Everything they said plays."}</>
                                     : <>Solo: <b>{soloLane.participant.name}</b> never talks alone in this replay. Turn on talked-over parts to hear them.</>
                         : speakingNow.length
                             ? <>Talking now: <b>{speakingNow.map(l => l.participant.name).join(", ")}</b></>
