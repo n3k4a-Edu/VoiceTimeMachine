@@ -9,8 +9,10 @@ import { createHash } from "crypto";
 import { app, BrowserWindow, dialog, globalShortcut, IpcMainInvokeEvent, Notification, shell } from "electron";
 import addonBase64 from "file://voice_capture.node?base64";
 import { existsSync, mkdirSync, writeFileSync } from "fs";
-import { mkdir, writeFile } from "fs/promises";
-import { join } from "path";
+import { mkdir, readdir, readFile, rm, writeFile } from "fs/promises";
+import { basename, join } from "path";
+
+import type { Participant, ReplayConfig, ReplayEvent, ReplayMeta, ReplayStatus, ReplaySummary, SaveResult } from "./types";
 
 const SAMPLE_RATE = 48000;
 const POLL_INTERVAL_MS = 250;
@@ -18,6 +20,8 @@ const POLL_INTERVAL_MS = 250;
 const CONTIGUOUS_TOLERANCE_MS = 15;
 const SILENCE_THRESHOLD = 48;
 const SILENCE_PADDING_MS = 250;
+const DATA_FOLDER = ".replay-data";
+const WAV_HEADER_SIZE = 44;
 
 // Unbroken audio. Silence is the gap between two runs
 interface CaptureRun {
@@ -36,31 +40,6 @@ interface Chunk {
     pcm: Int16Array;
 }
 
-export interface ReplayConfig {
-    maxSeconds: number;
-    saveFolder: string;
-    trimSilence: boolean;
-    micVolume: number;
-    label: string;
-}
-
-export interface SaveResult {
-    id: number;
-    ok: boolean;
-    path?: string;
-    seconds?: number;
-    error?: string;
-}
-
-export interface ReplayStatus {
-    capturing: boolean;
-    error: string | null;
-    bufferedSeconds: number;
-    maxSeconds: number;
-    lastSave: SaveResult | null;
-    hotkeyError: string | null;
-}
-
 let addon: CaptureAddon | null = null;
 let pollTimer: ReturnType<typeof setInterval> | null = null;
 let capturing = false;
@@ -69,6 +48,10 @@ let sessionStart = 0;
 let sessionEnd = 0;
 let loopbackChunks: Chunk[] = [];
 let micChunks: Chunk[] = [];
+let events: ReplayEvent[] = [];
+// Latest event per user and type that was trimmed from the buffer, so the state at the start of a replay is still known
+const baseline = new Map<string, ReplayEvent>();
+const participants = new Map<string, Participant>();
 let lastSave: SaveResult | null = null;
 let saveCounter = 0;
 let hotkey = "";
@@ -79,7 +62,9 @@ let config: ReplayConfig = {
     saveFolder: "",
     trimSilence: true,
     micVolume: 100,
-    label: "Voice"
+    guildName: "",
+    channelName: "Voice",
+    selfId: ""
 };
 
 function loadAddon() {
@@ -104,6 +89,7 @@ function loadAddon() {
 const msToFrames = (ms: number) => Math.round(ms * SAMPLE_RATE / 1000);
 const framesToMs = (frames: number) => frames * 1000 / SAMPLE_RATE;
 const chunkEnd = (chunk: Chunk) => chunk.startMs + framesToMs(chunk.pcm.length);
+const eventKey = (event: ReplayEvent) => `${event.type}:${event.userId}`;
 
 function trimChunks(chunks: Chunk[], cutoff: number) {
     let drop = 0;
@@ -116,6 +102,13 @@ function trimBuffers() {
     const cutoff = Date.now() - config.maxSeconds * 1000 - 1000;
     trimChunks(loopbackChunks, cutoff);
     trimChunks(micChunks, cutoff);
+
+    let drop = 0;
+    while (drop < events.length && events[drop].t < cutoff) {
+        baseline.set(eventKey(events[drop]), events[drop]);
+        drop++;
+    }
+    if (drop) events.splice(0, drop);
 }
 
 function storeRuns(runs: CaptureRun[]) {
@@ -155,6 +148,8 @@ export async function start(_: IpcMainInvokeEvent) {
 
     loopbackChunks = [];
     micChunks = [];
+    events = [];
+    baseline.clear();
     captureError = null;
     capturing = true;
     sessionStart = Date.now();
@@ -185,6 +180,15 @@ export function pushMic(_: IpcMainInvokeEvent, startMs: number, pcm: Uint8Array)
     if (!capturing || pcm.byteLength < 2) return;
     const samples = new Int16Array(pcm.buffer, pcm.byteOffset, pcm.byteLength >> 1).slice();
     micChunks.push({ startMs, pcm: samples });
+}
+
+export function pushEvents(_: IpcMainInvokeEvent, newEvents: ReplayEvent[]) {
+    if (!capturing) return;
+    events.push(...newEvents);
+}
+
+export function pushParticipants(_: IpcMainInvokeEvent, newParticipants: Participant[]) {
+    for (const participant of newParticipants) participants.set(participant.id, participant);
 }
 
 // Places chunks on a timeline of the given length. Gaps become silence and slightly jittered chunks are laid back to back
@@ -225,7 +229,7 @@ function mix(loopback: Int16Array, mic: Int16Array | null, micGain: number) {
     return out;
 }
 
-function trimSilence(pcm: Int16Array) {
+function silenceBounds(pcm: Int16Array): [number, number] | null {
     let first = 0;
     while (first < pcm.length && Math.abs(pcm[first]) < SILENCE_THRESHOLD) first++;
     if (first === pcm.length) return null;
@@ -234,12 +238,12 @@ function trimSilence(pcm: Int16Array) {
     while (last > first && Math.abs(pcm[last]) < SILENCE_THRESHOLD) last--;
 
     const padding = msToFrames(SILENCE_PADDING_MS);
-    return pcm.subarray(Math.max(0, first - padding), Math.min(pcm.length, last + 1 + padding));
+    return [Math.max(0, first - padding), Math.min(pcm.length, last + 1 + padding)];
 }
 
 function encodeWav(pcm: Int16Array) {
     const dataSize = pcm.length * 2;
-    const header = Buffer.alloc(44);
+    const header = Buffer.alloc(WAV_HEADER_SIZE);
     header.write("RIFF", 0);
     header.writeUInt32LE(36 + dataSize, 4);
     header.write("WAVE", 8);
@@ -256,15 +260,43 @@ function encodeWav(pcm: Int16Array) {
     return Buffer.concat([header, Buffer.from(pcm.buffer, pcm.byteOffset, dataSize)]);
 }
 
-function timestamp(date: Date) {
+function formatDate(date: Date) {
     const pad = (n: number) => String(n).padStart(2, "0");
-    return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}_${pad(date.getHours())}-${pad(date.getMinutes())}-${pad(date.getSeconds())}`;
+    return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}-${pad(date.getMinutes())}-${pad(date.getSeconds())}`;
 }
 
-const sanitize = (name: string) => name.replace(/[<>:"/\\|?*\x00-\x1f]/g, "").trim().slice(0, 60) || "Voice";
+const sanitize = (name: string) => name.replace(/[<>:"/\\|?*\x00-\x1f]/g, "").replace(/\s+/g, " ").trim().slice(0, 120) || "Voice";
 
 export function getDefaultFolder(_?: IpcMainInvokeEvent) {
     return join(app.getPath("documents"), "Voice Replays");
+}
+
+const replayFolder = () => config.saveFolder || getDefaultFolder();
+const dataFolder = () => join(replayFolder(), DATA_FOLDER);
+
+function replayPaths(id: string) {
+    // Ids come from the renderer, so never let them point outside the replay folder
+    if (!id || basename(id) !== id || id.startsWith(".")) throw new Error("Invalid replay id");
+    const data = join(dataFolder(), id);
+    return { wav: join(replayFolder(), `${id}.wav`), data, meta: join(data, "meta.json"), you: join(data, "you.wav") };
+}
+
+function buildMetaEvents(audioStart: number, audioEnd: number) {
+    const stateAtStart = new Map(baseline);
+    for (const event of events) {
+        if (event.t > audioStart) break;
+        stateAtStart.set(eventKey(event), event);
+    }
+
+    const initial = [...stateAtStart.values()]
+        .filter(e => e.type === "voice" ? e.inChannel : e.on)
+        .map(e => ({ ...e, t: 0 }));
+
+    const during = events
+        .filter(e => e.t > audioStart && e.t <= audioEnd)
+        .map(e => ({ ...e, t: Math.round(e.t - audioStart) }));
+
+    return [...initial, ...during];
 }
 
 async function saveReplay(seconds?: number): Promise<SaveResult> {
@@ -287,22 +319,51 @@ async function saveReplay(seconds?: number): Promise<SaveResult> {
         const loopback = renderTrack(loopbackChunks.filter(inRange), startMs, frames);
         const micSource = micChunks.filter(inRange);
         const mic = micSource.length ? renderTrack(micSource, startMs, frames) : null;
+        const micGain = config.micVolume / 100;
+        const mixed = mix(loopback, mic, micGain);
 
-        let pcm: Int16Array | null = mix(loopback, mic, config.micVolume / 100);
+        let [from, to] = [0, mixed.length];
         if (config.trimSilence) {
-            pcm = trimSilence(pcm);
-            if (!pcm) return { id, ok: false, error: `The last ${Math.round(framesToMs(frames) / 1000)} seconds were completely silent.` };
+            const bounds = silenceBounds(mixed);
+            if (!bounds) return { id, ok: false, error: `The last ${Math.round(framesToMs(frames) / 1000)} seconds were completely silent.` };
+            [from, to] = bounds;
         }
 
-        const folder = config.saveFolder || getDefaultFolder();
-        await mkdir(folder, { recursive: true });
+        const audioStart = startMs + framesToMs(from);
+        const audioEnd = startMs + framesToMs(to);
+        const label = config.guildName ? `${config.guildName} - ${config.channelName}` : config.channelName;
+        const baseName = sanitize(`${label} - ${formatDate(new Date(endMs))}`);
 
-        const baseName = `${sanitize(config.label)}_${timestamp(new Date(endMs))}`;
-        let path = join(folder, `${baseName}.wav`);
-        for (let n = 2; existsSync(path); n++) path = join(folder, `${baseName} (${n}).wav`);
-        await writeFile(path, encodeWav(pcm), { flag: "wx" });
+        await mkdir(dataFolder(), { recursive: true });
+        let replayId = baseName;
+        for (let n = 2; existsSync(replayPaths(replayId).wav) || existsSync(replayPaths(replayId).data); n++) replayId = `${baseName} (${n})`;
+        const paths = replayPaths(replayId);
 
-        return { id, ok: true, path, seconds: Math.round(framesToMs(pcm.length) / 1000) };
+        const metaEvents = buildMetaEvents(audioStart, audioEnd);
+        const userIds = new Set(metaEvents.map(e => e.userId));
+        if (mic) userIds.add(config.selfId);
+
+        const meta: ReplayMeta = {
+            version: 1,
+            id: replayId,
+            guildName: config.guildName,
+            channelName: config.channelName,
+            createdAt: endMs,
+            startedAt: Math.round(audioStart),
+            durationMs: Math.round(audioEnd - audioStart),
+            hasYou: mic != null,
+            micGain,
+            selfId: config.selfId,
+            participants: [...userIds].map(userId => participants.get(userId) ?? { id: userId, name: "Unknown user", username: userId, avatar: null }),
+            events: metaEvents
+        };
+
+        await writeFile(paths.wav, encodeWav(mixed.subarray(from, to)), { flag: "wx" });
+        await mkdir(paths.data, { recursive: true });
+        if (mic) await writeFile(paths.you, encodeWav(mic.subarray(from, to)));
+        await writeFile(paths.meta, JSON.stringify(meta));
+
+        return { id, ok: true, replayId, path: paths.wav, seconds: Math.round(framesToMs(to - from) / 1000) };
     } catch (e) {
         return { id, ok: false, error: e instanceof Error ? e.message : String(e) };
     }
@@ -326,6 +387,59 @@ async function saveFromHotkey() {
     });
     if (ok && path) notification.on("click", () => shell.showItemInFolder(path));
     notification.show();
+}
+
+export async function listReplays(_: IpcMainInvokeEvent): Promise<ReplaySummary[]> {
+    let ids: string[];
+    try {
+        ids = await readdir(dataFolder());
+    } catch {
+        return [];
+    }
+
+    const summaries = await Promise.all(ids.map(async id => {
+        try {
+            const paths = replayPaths(id);
+            if (!existsSync(paths.wav)) return null;
+            const meta: ReplayMeta = JSON.parse(await readFile(paths.meta, "utf8"));
+            return {
+                id,
+                guildName: meta.guildName,
+                channelName: meta.channelName,
+                createdAt: meta.createdAt,
+                durationMs: meta.durationMs,
+                participantCount: meta.participants.length
+            };
+        } catch {
+            return null;
+        }
+    }));
+
+    return summaries.filter(s => s != null).sort((a, b) => b.createdAt - a.createdAt);
+}
+
+export async function readReplay(_: IpcMainInvokeEvent, id: string) {
+    const paths = replayPaths(id);
+    const meta: ReplayMeta = JSON.parse(await readFile(paths.meta, "utf8"));
+    const mixWav = await readFile(paths.wav);
+    const youWav = meta.hasYou && existsSync(paths.you) ? await readFile(paths.you) : null;
+
+    return {
+        meta,
+        mix: new Uint8Array(mixWav.buffer, mixWav.byteOffset + WAV_HEADER_SIZE, mixWav.byteLength - WAV_HEADER_SIZE),
+        you: youWav && new Uint8Array(youWav.buffer, youWav.byteOffset + WAV_HEADER_SIZE, youWav.byteLength - WAV_HEADER_SIZE)
+    };
+}
+
+export async function deleteReplay(_: IpcMainInvokeEvent, id: string) {
+    const paths = replayPaths(id);
+    await rm(paths.wav, { force: true });
+    await rm(paths.data, { recursive: true, force: true });
+}
+
+export function showReplay(_: IpcMainInvokeEvent, id: string) {
+    const { wav } = replayPaths(id);
+    if (existsSync(wav)) shell.showItemInFolder(wav);
 }
 
 export function setHotkey(_: IpcMainInvokeEvent, accelerator: string) {
@@ -364,20 +478,15 @@ export function getStatus(_: IpcMainInvokeEvent): ReplayStatus {
 export async function chooseFolder(_: IpcMainInvokeEvent) {
     const result = await dialog.showOpenDialog({
         title: "Choose where voice replays are saved",
-        defaultPath: config.saveFolder || getDefaultFolder(),
+        defaultPath: replayFolder(),
         properties: ["openDirectory", "createDirectory"]
     });
     return result.canceled ? null : result.filePaths[0];
 }
 
 export async function openFolder(_: IpcMainInvokeEvent) {
-    const folder = config.saveFolder || getDefaultFolder();
-    await mkdir(folder, { recursive: true });
-    await shell.openPath(folder);
-}
-
-export function showFile(_: IpcMainInvokeEvent, path: string) {
-    if (path === lastSave?.path) shell.showItemInFolder(path);
+    await mkdir(replayFolder(), { recursive: true });
+    await shell.openPath(replayFolder());
 }
 
 export async function shutdown(_: IpcMainInvokeEvent) {
@@ -385,5 +494,7 @@ export async function shutdown(_: IpcMainInvokeEvent) {
     await stop(_);
     loopbackChunks = [];
     micChunks = [];
+    events = [];
+    baseline.clear();
     sessionStart = 0;
 }
