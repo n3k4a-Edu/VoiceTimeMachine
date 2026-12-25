@@ -6,6 +6,11 @@
 
 import type { ReactNode, SVGProps } from "react";
 
+// Shared with the video export, which draws them on a canvas
+export const MIC_OFF_PATH = "M3.7 2.3a1 1 0 0 0-1.4 1.4l18 18a1 1 0 0 0 1.4-1.4l-4.12-4.12A7 7 0 0 0 19 11a1 1 0 1 0-2 0c0 .97-.25 1.88-.68 2.67l-1.5-1.5c.12-.37.18-.76.18-1.17V6a4 4 0 0 0-7.65-1.64L3.7 2.3ZM5 11a1 1 0 1 1 2 0 5 5 0 0 0 7.2 4.5l1.48 1.47A7 7 0 0 1 13 17.93V20h3a1 1 0 1 1 0 2H8a1 1 0 1 1 0-2h3v-2.07A7 7 0 0 1 5 11Zm3-.17 4.12 4.12A4 4 0 0 1 8 11v-.17Z";
+export const DEAFEN_PATH = "M3.7 2.3a1 1 0 0 0-1.4 1.4l18 18a1 1 0 0 0 1.4-1.4L18.56 17.2c.28-.36.44-.8.44-1.2v-4a7 7 0 0 0-11.36-5.48L6.2 5.08A9 9 0 0 1 21 12v4a3 3 0 0 1-.6 1.8l-1.85-1.85-.05-.05L3.7 2.3ZM3 12c0-1.16.22-2.27.62-3.29l1.6 1.6A7 7 0 0 0 5 12h2a2 2 0 0 1 2 2v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-6Z";
+export const VOICE_CHANNEL_PATH = "M12 3a1 1 0 0 0-1.7-.7L6.6 6H4a2 2 0 0 0-2 2v8c0 1.1.9 2 2 2h2.6l3.7 3.7A1 1 0 0 0 12 21V3ZM15.1 20.75c-.58.14-1.1-.33-1.1-.92v-.03c0-.5.37-.92.85-1.05a7 7 0 0 0 0-13.5A1.11 1.11 0 0 1 14 4.2v-.03c0-.6.52-1.06 1.1-.92a9 9 0 0 1 0 17.5ZM15.16 16.51c-.57.28-1.16-.2-1.16-.83v-.14c0-.43.28-.8.63-1.02a3 3 0 0 0 0-5.04c-.35-.23-.63-.6-.63-1.02v-.14c0-.63.59-1.1 1.16-.83a5 5 0 0 1 0 9.02Z";
+
 type IconProps = Omit<SVGProps<SVGSVGElement>, "color"> & { size?: number | string; color?: string; };
 
 // Discord menus pass size as a token like "refresh_sm" and a color token, so only numeric sizes are used and color is ignored
@@ -34,15 +39,15 @@ export const FileIcon = (props: IconProps) => <Icon {...props}><path d="M6 2h8l6
 
 export const SettingsIcon = (props: IconProps) => <Icon {...props}><path d="M10.56 1.1c-.46.1-.8.47-.88.93l-.33 1.97c-.6.22-1.15.54-1.65.94l-1.88-.7a1 1 0 0 0-1.2.42L3.18 7.34a1 1 0 0 0 .22 1.27l1.55 1.27a7.4 7.4 0 0 0 0 1.9L3.4 13.07a1 1 0 0 0-.22 1.27l1.44 2.68a1 1 0 0 0 1.2.42l1.88-.7c.5.4 1.05.72 1.65.94l.33 1.97a1 1 0 0 0 .99.84h2.88a1 1 0 0 0 .99-.84l.33-1.97c.6-.22 1.15-.54 1.65-.94l1.88.7a1 1 0 0 0 1.2-.42l1.44-2.68a1 1 0 0 0-.22-1.27l-1.55-1.27a7.4 7.4 0 0 0 0-1.9l1.55-1.27a1 1 0 0 0 .22-1.27l-1.44-2.68a1 1 0 0 0-1.2-.42l-1.88.7a6.99 6.99 0 0 0-1.65-.94l-.33-1.97a1 1 0 0 0-.99-.84h-2.88l-.24.03ZM12 9a3 3 0 1 1 0 6 3 3 0 0 1 0-6Z" /></Icon>;
 
-export const MicOffIcon = (props: IconProps) => <Icon {...props}><path d="M3.7 2.3a1 1 0 0 0-1.4 1.4l18 18a1 1 0 0 0 1.4-1.4l-4.12-4.12A7 7 0 0 0 19 11a1 1 0 1 0-2 0c0 .97-.25 1.88-.68 2.67l-1.5-1.5c.12-.37.18-.76.18-1.17V6a4 4 0 0 0-7.65-1.64L3.7 2.3ZM5 11a1 1 0 1 1 2 0 5 5 0 0 0 7.2 4.5l1.48 1.47A7 7 0 0 1 13 17.93V20h3a1 1 0 1 1 0 2H8a1 1 0 1 1 0-2h3v-2.07A7 7 0 0 1 5 11Zm3-.17 4.12 4.12A4 4 0 0 1 8 11v-.17Z" /></Icon>;
+export const MicOffIcon = (props: IconProps) => <Icon {...props}><path d={MIC_OFF_PATH} /></Icon>;
 
-export const DeafenIcon = (props: IconProps) => <Icon {...props}><path d="M3.7 2.3a1 1 0 0 0-1.4 1.4l18 18a1 1 0 0 0 1.4-1.4L18.56 17.2c.28-.36.44-.8.44-1.2v-4a7 7 0 0 0-11.36-5.48L6.2 5.08A9 9 0 0 1 21 12v4a3 3 0 0 1-.6 1.8l-1.85-1.85-.05-.05L3.7 2.3ZM3 12c0-1.16.22-2.27.62-3.29l1.6 1.6A7 7 0 0 0 5 12h2a2 2 0 0 1 2 2v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-6Z" /></Icon>;
+export const DeafenIcon = (props: IconProps) => <Icon {...props}><path d={DEAFEN_PATH} /></Icon>;
 
 export const VolumeIcon = (props: IconProps) => <Icon {...props}><path d="M12 3.5a1 1 0 0 0-1.65-.76L5.63 7H3a1 1 0 0 0-1 1v8a1 1 0 0 0 1 1h2.63l4.72 4.26A1 1 0 0 0 12 20.5v-17ZM15.1 7.05a1 1 0 0 1 1.4.2 7.98 7.98 0 0 1 0 9.5 1 1 0 1 1-1.6-1.2 5.98 5.98 0 0 0 0-7.1 1 1 0 0 1 .2-1.4Zm2.86-2.8a1 1 0 0 1 1.41.04 11.97 11.97 0 0 1 0 15.42 1 1 0 1 1-1.45-1.38 9.97 9.97 0 0 0 0-12.66 1 1 0 0 1 .04-1.42Z" /></Icon>;
 
 export const VolumeOffIcon = (props: IconProps) => <Icon {...props}><path d="M12 3.5a1 1 0 0 0-1.65-.76L5.63 7H3a1 1 0 0 0-1 1v8a1 1 0 0 0 1 1h2.63l4.72 4.26A1 1 0 0 0 12 20.5v-17ZM16.3 8.3a1 1 0 0 1 1.4 0l1.8 1.79 1.8-1.8a1 1 0 1 1 1.4 1.42L20.92 11.5l1.8 1.8a1 1 0 0 1-1.42 1.4l-1.79-1.79-1.8 1.8a1 1 0 0 1-1.4-1.42l1.79-1.79-1.8-1.8a1 1 0 0 1 0-1.4Z" /></Icon>;
 
-export const VoiceChannelIcon = (props: IconProps) => <Icon {...props}><path d="M12 3a1 1 0 0 0-1.7-.7L6.6 6H4a2 2 0 0 0-2 2v8c0 1.1.9 2 2 2h2.6l3.7 3.7A1 1 0 0 0 12 21V3ZM15.1 20.75c-.58.14-1.1-.33-1.1-.92v-.03c0-.5.37-.92.85-1.05a7 7 0 0 0 0-13.5A1.11 1.11 0 0 1 14 4.2v-.03c0-.6.52-1.06 1.1-.92a9 9 0 0 1 0 17.5ZM15.16 16.51c-.57.28-1.16-.2-1.16-.83v-.14c0-.43.28-.8.63-1.02a3 3 0 0 0 0-5.04c-.35-.23-.63-.6-.63-1.02v-.14c0-.63.59-1.1 1.16-.83a5 5 0 0 1 0 9.02Z" /></Icon>;
+export const VoiceChannelIcon = (props: IconProps) => <Icon {...props}><path d={VOICE_CHANNEL_PATH} /></Icon>;
 
 export const VideoIcon = (props: IconProps) => <Icon {...props}><path d="M4 5a3 3 0 0 0-3 3v8a3 3 0 0 0 3 3h10a3 3 0 0 0 3-3v-1.38l3.55 2.37A1 1 0 0 0 22 16.15V7.85a1 1 0 0 0-1.45-.84L17 9.38V8a3 3 0 0 0-3-3H4Z" /></Icon>;
 
