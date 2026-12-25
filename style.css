@@ -237,7 +237,11 @@
 }
 
 .vc-vr-now {
-    min-height: 18px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    min-height: 20px;
     font-size: 13px;
     color: var(--text-muted);
 }

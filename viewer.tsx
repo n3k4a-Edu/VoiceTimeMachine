@@ -451,11 +451,25 @@ function Player({ data, onDeleted }: { data: LoadedReplay; onDeleted(): void; })
             </div>
 
             <div className={cl("now")}>
-                {soloLane
-                    ? <>Solo: <b>{soloLane.participant.name}</b>. Only their turns play{soloLane.isSelf && meta.hasYou ? ", from your own mic track" : "; yellow marks spots where someone talked over them"}.</>
-                    : speakingNow.length
-                        ? <>Talking now: <b>{speakingNow.map(l => l.participant.name).join(", ")}</b></>
-                        : "Nobody is talking right now"}
+                <span>
+                    {soloLane
+                        ? soloLane.isSelf && meta.hasYou
+                            ? <>Solo: <b>{soloLane.participant.name}</b>. Playing only your own mic track.</>
+                            : includeOverlaps
+                                ? <>Solo: <b>{soloLane.participant.name}</b>. All their turns play, so you will hear others in the yellow parts.</>
+                                : soloSegments.length
+                                    ? <>Solo: <b>{soloLane.participant.name}</b> alone. {formatTime(soloSegments.reduce((sum, s) => sum + s.end - s.start, 0))} of {formatTime(soloLane.talkMs)} plays; yellow parts are skipped because others talked over them.</>
+                                    : <>Solo: <b>{soloLane.participant.name}</b> never talks alone in this replay. Turn on talked-over parts to hear them.</>
+                        : speakingNow.length
+                            ? <>Talking now: <b>{speakingNow.map(l => l.participant.name).join(", ")}</b></>
+                            : "Nobody is talking right now"}
+                </span>
+                {soloLane && !(soloLane.isSelf && meta.hasYou) && (
+                    <label className={cl("track-toggle")}>
+                        <input type="checkbox" checked={includeOverlaps} onChange={e => setIncludeOverlaps(e.target.checked)} />
+                        Include talked-over parts
+                    </label>
+                )}
             </div>
 
             {lanes.length ? (
