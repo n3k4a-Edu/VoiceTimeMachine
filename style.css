@@ -722,9 +722,10 @@
     position: absolute;
     top: 0;
     bottom: 0;
+    width: 6px;
+    margin-left: -2px;
     border-left: 2px dashed var(--text-muted);
     opacity: 0.7;
-    pointer-events: none;
 }
 
 .vc-vr-marker-line-room {
@@ -800,4 +801,108 @@
     color: var(--text-strong);
     text-overflow: ellipsis;
     white-space: nowrap;
+}
+
+.vc-vr-sidebar {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    min-height: 0;
+    padding-right: 12px;
+    border-right: 1px solid var(--border-subtle);
+}
+
+.vc-vr-sidebar .vc-vr-list {
+    flex: 1;
+    min-height: 0;
+    padding-right: 0;
+    border-right: none;
+}
+
+.vc-vr-servers {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    padding-bottom: 10px;
+    border-bottom: 1px solid var(--border-subtle);
+}
+
+.vc-vr-server {
+    position: relative;
+    display: grid;
+    place-items: center;
+    width: 44px;
+    height: 44px;
+    padding: 0;
+    border: none;
+    border-radius: 12px;
+    background: transparent;
+    cursor: pointer;
+    transition: background-color 120ms ease, box-shadow 120ms ease;
+}
+
+.vc-vr-server:hover {
+    background: var(--background-mod-subtle);
+}
+
+.vc-vr-server-selected,
+.vc-vr-server-selected:hover {
+    background: var(--background-mod-normal);
+    box-shadow: inset 0 0 0 2px var(--text-strong);
+}
+
+.vc-vr-server:focus-visible {
+    outline: 2px solid var(--border-focus);
+    outline-offset: 2px;
+}
+
+.vc-vr-server-all {
+    display: grid;
+    place-items: center;
+    width: 36px;
+    height: 36px;
+    border-radius: 30%;
+    background: var(--vr-accent);
+    font-size: 12px;
+    font-weight: 700;
+    color: #fff;
+}
+
+.vc-vr-server-count {
+    position: absolute;
+    right: 0;
+    bottom: 0;
+    min-width: 16px;
+    padding: 0 4px;
+    border-radius: 8px;
+    background: var(--background-base-lowest, #000);
+    font-size: 10px;
+    font-weight: 700;
+    line-height: 16px;
+    color: var(--text-strong);
+    text-align: center;
+    font-variant-numeric: tabular-nums;
+}
+
+.vc-vr-sidebar-title {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    overflow: hidden;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--text-muted);
+    text-transform: uppercase;
+    white-space: nowrap;
+}
+
+.vc-vr-sidebar-count {
+    font-variant-numeric: tabular-nums;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .vc-vr-server {
+        transition: none;
+    }
 }
