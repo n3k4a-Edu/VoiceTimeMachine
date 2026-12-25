@@ -5,13 +5,12 @@
  */
 
 import { DATA_DIR } from "@main/utils/constants";
-import { app, BrowserWindow, dialog, globalShortcut, IpcMainInvokeEvent, Notification, shell } from "electron";
 import { createHash } from "crypto";
+import { app, BrowserWindow, dialog, globalShortcut, IpcMainInvokeEvent, Notification, shell } from "electron";
+import addonBase64 from "file://voice_capture.node?base64";
 import { existsSync, mkdirSync, writeFileSync } from "fs";
 import { mkdir, writeFile } from "fs/promises";
 import { join } from "path";
-
-import addonBase64 from "file://voice_capture.node?base64";
 
 const SAMPLE_RATE = 48000;
 const POLL_INTERVAL_MS = 250;
@@ -298,8 +297,10 @@ async function saveReplay(seconds?: number): Promise<SaveResult> {
         const folder = config.saveFolder || getDefaultFolder();
         await mkdir(folder, { recursive: true });
 
-        const path = join(folder, `${sanitize(config.label)}_${timestamp(new Date(endMs))}.wav`);
-        await writeFile(path, encodeWav(pcm));
+        const baseName = `${sanitize(config.label)}_${timestamp(new Date(endMs))}`;
+        let path = join(folder, `${baseName}.wav`);
+        for (let n = 2; existsSync(path); n++) path = join(folder, `${baseName} (${n}).wav`);
+        await writeFile(path, encodeWav(pcm), { flag: "wx" });
 
         return { id, ok: true, path, seconds: Math.round(framesToMs(pcm.length) / 1000) };
     } catch (e) {
