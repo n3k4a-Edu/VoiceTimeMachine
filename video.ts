@@ -89,6 +89,34 @@ function fitText(ctx: CanvasRenderingContext2D, value: string, maxWidth: number)
     return cut + "…";
 }
 
+// Breaks text into lines at spaces; the last line gets an ellipsis if text is left over
+function wrapText(ctx: CanvasRenderingContext2D, value: string, maxWidth: number, maxLines: number) {
+    const lines: string[] = [];
+    let rest = value.split(" ");
+    while (rest.length && lines.length < maxLines - 1) {
+        let count = rest.length;
+        while (count > 1 && ctx.measureText(rest.slice(0, count).join(" ")).width > maxWidth) count--;
+        lines.push(fitText(ctx, rest.slice(0, count).join(" "), maxWidth));
+        rest = rest.slice(count);
+    }
+    if (rest.length) lines.push(fitText(ctx, rest.join(" "), maxWidth));
+    return lines;
+}
+
+function drawPill(ctx: CanvasRenderingContext2D, text: string, cx: number, y: number, color: string, background: string, icon?: Path2D) {
+    ctx.font = `700 13px ${FONT}`;
+    const iconSize = icon ? 16 : 0;
+    const width = ctx.measureText(text).width + 20 + (icon ? iconSize + 6 : 0);
+    const x = cx - width / 2;
+    roundRect(ctx, x, y, width, 26, 13);
+    ctx.fillStyle = background;
+    ctx.fill();
+    if (icon) drawIcon(ctx, icon, x + 10, y + 5, iconSize, color);
+    ctx.fillStyle = color;
+    ctx.textAlign = "left";
+    ctx.fillText(text, x + 10 + (icon ? iconSize + 6 : 0), y + 18);
+}
+
 function drawIcon(ctx: CanvasRenderingContext2D, path: Path2D, x: number, y: number, size: number, color: string) {
     ctx.save();
     ctx.translate(x, y);
