@@ -1,0 +1,344 @@
+/*
+ * VoiceTimeMachine, a Vencord plugin
+ * Copyright (c) 2026 N3K4A
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
+
+import { definePluginSettings } from "@api/Settings";
+import { Button } from "@components/Button";
+import ErrorBoundary from "@components/ErrorBoundary";
+import { Paragraph } from "@components/Paragraph";
+import { Logger } from "@utils/Logger";
+import definePlugin, { OptionType, PluginNative } from "@utils/types";
+import { findComponentByCodeLazy } from "@webpack";
+import { ChannelStore, ContextMenuApi, GuildStore, Menu, SelectedChannelStore, showToast, useEffect, useState } from "@webpack/common";
+import type { MouseEvent } from "react";
+
+import { startMic, stopMic } from "./mic";
+import type { ReplayStatus, SaveResult } from "./native";
+
+const Native = VencordNative.pluginHelpers.VoiceTimeMachine as PluginNative<typeof import("./native")>;
+const PanelButton = findComponentByCodeLazy(".GREEN,positionKeyStemOverride:");
+const logger = new Logger("VoiceTimeMachine");
+
+const DURATIONS = [30, 60, 120, 300, 600, 900, 1800];
+
+const settings = definePluginSettings({
+    duration: {
+        type: OptionType.SELECT,
+        description: "How much audio the replay buffer keeps",
+        options: DURATIONS.map(value => ({ label: formatDuration(value), value, default: value === 300 })),
+        onChange: pushConfig
+    },
+    recordMode: {
+        type: OptionType.SELECT,
+        description: "When the buffer records",
+        options: [
+            { label: "Only while in a voice channel", value: "voice", default: true },
+            { label: "Always (also captures Discord sounds outside calls)", value: "always" }
+        ],
+        onChange: syncCapture
+    },
+    includeMic: {
+        type: OptionType.BOOLEAN,
+        description: "Include your own voice. Only records while Discord is actually sending your mic (respects mute and push to talk)",
+        default: true,
+        onChange: syncCapture
+    },
+    micVolume: {
+        type: OptionType.SLIDER,
+        description: "Volume of your own voice in saved replays (%)",
+        markers: [0, 50, 100, 150, 200],
+        default: 100,
+        stickToMarkers: false,
+        onChange: pushConfig
+    },
+    trimSilence: {
+        type: OptionType.BOOLEAN,
+        description: "Cut silence at the start and end of saved replays",
+        default: true,
+        onChange: pushConfig
+    },
+    hotkey: {
+        type: OptionType.STRING,
+        description: "Shortcut that saves a replay, even while Discord is in the background (e.g. Ctrl+Alt+Shift+R). Leave empty to disable",
+        default: "Ctrl+Alt+Shift+R",
+        onChange: applyHotkey
+    },
+    showButton: {
+        type: OptionType.BOOLEAN,
+        description: "Show the replay button next to mute and deafen. Right click it for more options",
+        default: true
+    },
+    saveFolder: {
+        type: OptionType.STRING,
+        description: "Folder replays are saved to",
+        default: "",
+        hidden: true
+    },
+    folder: {
+        type: OptionType.COMPONENT,
+        component: () => <FolderSetting />
+    }
+});
+
+let voiceChannelId: string | null = null;
+let status: ReplayStatus | null = null;
+let statusTimer: ReturnType<typeof setInterval> | null = null;
+let lastSeenSaveId = -1;
+const statusListeners = new Set<() => void>();
+
+function formatDuration(seconds: number) {
+    seconds = Math.round(seconds);
+    if (seconds < 60) return `${seconds} seconds`;
+    const minutes = Math.floor(seconds / 60);
+    const rest = seconds % 60;
+    if (rest) return `${minutes}:${String(rest).padStart(2, "0")} minutes`;
+    return minutes === 1 ? "1 minute" : `${minutes} minutes`;
+}
+
+function getLabel() {
+    const channel = voiceChannelId ? ChannelStore.getChannel(voiceChannelId) : null;
+    if (!channel) return "Voice";
+    const guild = channel.guild_id ? GuildStore.getGuild(channel.guild_id) : null;
+    if (guild) return `${guild.name} - ${channel.name}`;
+    return channel.name || "Call";
+}
+
+function pushConfig() {
+    const { duration, saveFolder, trimSilence, micVolume } = settings.store;
+    Native.configure({ maxSeconds: duration, saveFolder, trimSilence, micVolume, label: getLabel() });
+}
+
+async function applyHotkey() {
+    const error = await Native.setHotkey(settings.store.hotkey);
+    if (error) showToast({ text: `Voice Time Machine: ${error}`, variant: "critical" });
+}
+
+async function syncCapture() {
+    pushConfig();
+
+    const shouldRecord = settings.store.recordMode === "always" || voiceChannelId != null;
+    if (!shouldRecord) {
+        stopMic();
+        await Native.stop();
+        return refreshStatus();
+    }
+
+    const result = await Native.start();
+    if (!result.ok) {
+        logger.error("Capture failed to start:", result.error);
+        showToast({ text: `Voice Time Machine could not start: ${result.error}`, variant: "critical" });
+    } else if (settings.store.includeMic && voiceChannelId) {
+        await startMic(Native.pushMic);
+    } else {
+        stopMic();
+    }
+
+    refreshStatus();
+}
+
+function announceSave(result: SaveResult) {
+    if (result.id <= lastSeenSaveId) return;
+    lastSeenSaveId = result.id;
+
+    if (result.ok) showToast({ text: `Saved ${formatDuration(result.seconds ?? 0)} voice replay`, variant: "success" });
+    else showToast({ text: `Voice Time Machine: ${result.error}`, variant: "critical", duration: 5000 });
+}
+
+async function refreshStatus() {
+    try {
+        status = await Native.getStatus();
+    } catch {
+        return;
+    }
+
+    // Saves made through the global hotkey only show up here
+    if (status.lastSave) {
+        if (lastSeenSaveId === -1) lastSeenSaveId = status.lastSave.id;
+        else announceSave(status.lastSave);
+    } else if (lastSeenSaveId === -1) {
+        lastSeenSaveId = 0;
+    }
+
+    statusListeners.forEach(listener => listener());
+}
+
+function useStatus() {
+    const [, forceUpdate] = useState(0);
+    useEffect(() => {
+        const listener = () => forceUpdate(n => n + 1);
+        statusListeners.add(listener);
+        return () => void statusListeners.delete(listener);
+    }, []);
+    return status;
+}
+
+async function saveReplay(seconds?: number) {
+    announceSave(await Native.save(seconds));
+    refreshStatus();
+}
+
+function FolderSetting() {
+    const { saveFolder } = settings.use(["saveFolder"]);
+    const [defaultFolder, setDefaultFolder] = useState("");
+
+    useEffect(() => {
+        Native.getDefaultFolder().then(setDefaultFolder);
+    }, []);
+
+    const setFolder = (folder: string) => {
+        settings.store.saveFolder = folder;
+        pushConfig();
+    };
+
+    return (
+        <div>
+            <Paragraph>Replays are saved as WAV files to <b>{saveFolder || defaultFolder}</b></Paragraph>
+            <div style={{ display: "flex", gap: 8, marginTop: 8 }}>
+                <Button size="small" onClick={async () => {
+                    const folder = await Native.chooseFolder();
+                    if (folder) setFolder(folder);
+                }}>
+                    Change Folder
+                </Button>
+                <Button size="small" variant="secondary" onClick={() => Native.openFolder()}>
+                    Open Folder
+                </Button>
+                {saveFolder && (
+                    <Button size="small" variant="secondary" onClick={() => setFolder("")}>
+                        Reset
+                    </Button>
+                )}
+            </div>
+        </div>
+    );
+}
+
+function ReplayIcon() {
+    const capturing = useStatus()?.capturing ?? false;
+
+    return (
+        <svg width="20" height="20" viewBox="0 0 24 24">
+            <path
+                fill="currentColor"
+                d="M12 2a10 10 0 1 1-9.95 11h2.02A8 8 0 1 0 6.34 6.34L9 9H2V2l2.93 2.93A9.97 9.97 0 0 1 12 2Z"
+            />
+            <circle cx="12" cy="12" r="3.5" fill={capturing ? "var(--status-danger)" : "currentColor"} />
+        </svg>
+    );
+}
+
+function ReplayMenu() {
+    const maxSeconds = status?.maxSeconds ?? settings.store.duration;
+    const lastPath = status?.lastSave?.ok ? status.lastSave.path : undefined;
+
+    return (
+        <Menu.Menu navId="vc-voice-time-machine" onClose={ContextMenuApi.closeContextMenu}>
+            <Menu.MenuGroup>
+                {DURATIONS.filter(seconds => seconds < maxSeconds).map(seconds => (
+                    <Menu.MenuItem
+                        key={seconds}
+                        id={`vc-voice-time-machine-${seconds}`}
+                        label={`Save last ${formatDuration(seconds)}`}
+                        action={() => saveReplay(seconds)}
+                    />
+                ))}
+                <Menu.MenuItem
+                    id="vc-voice-time-machine-all"
+                    label={`Save everything (up to ${formatDuration(maxSeconds)})`}
+                    action={() => saveReplay()}
+                />
+            </Menu.MenuGroup>
+            <Menu.MenuGroup>
+                {lastPath && (
+                    <Menu.MenuItem
+                        id="vc-voice-time-machine-show-last"
+                        label="Show Last Replay"
+                        action={() => Native.showFile(lastPath)}
+                    />
+                )}
+                <Menu.MenuItem
+                    id="vc-voice-time-machine-open-folder"
+                    label="Open Replays Folder"
+                    action={() => Native.openFolder()}
+                />
+            </Menu.MenuGroup>
+        </Menu.Menu>
+    );
+}
+
+function ReplayButton(props: { nameplate?: unknown; }) {
+    const { showButton } = settings.use(["showButton"]);
+    const current = useStatus();
+
+    if (!showButton || !current || (!current.capturing && !current.bufferedSeconds && !current.error)) return null;
+
+    const buffered = formatDuration(current.bufferedSeconds);
+    const tooltipText = current.error && !current.capturing
+        ? `Voice Time Machine error: ${current.error}`
+        : current.capturing
+            ? `Save voice replay (${buffered} buffered)`
+            : `Save voice replay (${buffered} from the last call)`;
+
+    return (
+        <PanelButton
+            tooltipText={tooltipText}
+            icon={ReplayIcon}
+            redGlow={!!current.error && !current.capturing}
+            plated={props?.nameplate != null}
+            onClick={() => saveReplay()}
+            onContextMenu={(e: MouseEvent) => ContextMenuApi.openContextMenu(e, () => <ReplayMenu />)}
+        />
+    );
+}
+
+export default definePlugin({
+    name: "VoiceTimeMachine",
+    description: "Keeps the last few minutes of your voice channel in a buffer and saves them as a WAV file with one click or a shortcut",
+    authors: [{ name: "N3K4A", id: 358977666482831371n }],
+    settings,
+
+    patches: [
+        {
+            find: "#{intl::USER_PROFILE_ACCOUNT_POPOUT_BUTTON_A11Y_LABEL}",
+            replacement: {
+                // Same spot GameActivityToggle uses. The lookahead skips buttons other plugins already inserted there
+                match: /children:\[(?=(?:[^,]{1,150}?\(arguments\[0\]\),)*.{0,25}?accountContainerRef)/,
+                replace: "children:[$self.ReplayButton(arguments[0]),"
+            }
+        }
+    ],
+
+    flux: {
+        VOICE_CHANNEL_SELECT({ channelId }: { channelId: string | null; }) {
+            voiceChannelId = channelId ?? null;
+            syncCapture();
+        },
+        RTC_CONNECTION_STATE({ state, context }: { state: string; context: string; }) {
+            if (context !== "default" || (state !== "RTC_CONNECTED" && state !== "RTC_DISCONNECTED")) return;
+            const current = SelectedChannelStore.getVoiceChannelId() ?? null;
+            if (current === voiceChannelId) return;
+            voiceChannelId = current;
+            syncCapture();
+        }
+    },
+
+    start() {
+        voiceChannelId = SelectedChannelStore.getVoiceChannelId() ?? null;
+        applyHotkey();
+        syncCapture();
+        statusTimer = setInterval(refreshStatus, 1000);
+    },
+
+    stop() {
+        if (statusTimer) clearInterval(statusTimer);
+        statusTimer = null;
+        stopMic();
+        Native.shutdown();
+        status = null;
+        lastSeenSaveId = -1;
+    },
+
+    ReplayButton: ErrorBoundary.wrap(ReplayButton, { noop: true })
+});
