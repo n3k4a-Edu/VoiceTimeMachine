@@ -7,7 +7,8 @@
 import { ChannelStore, GuildMemberStore, GuildRoleStore, MessageStore, UserStore } from "@webpack/common";
 
 import { blobToDataUrl, ensureParticipant, onRecordingChannelChange, pushEvent, recordingChannel, recordingGuild } from "./events";
-import type { ChatAttachment, ChatVisual } from "./types";
+import { lottieFrames } from "./lottie";
+import type { ChatAttachment, ChatEmoji, ChatVisual } from "./types";
 
 // Discord re-sends typing every few seconds while someone types and drops the indicator after 10 s without one
 const TYPING_TIMEOUT_MS = 10_000;
@@ -16,8 +17,14 @@ const MAX_REPLY_QUOTE = 200;
 // Pictures are kept as small copies: big enough to see what was sent, small enough to keep replays light
 const PREVIEW_SIZE = 400;
 const PREVIEW_TIMEOUT_MS = 8000;
-// Sticker formats: 1 PNG, 2 APNG, 3 Lottie (an animation file, no picture), 4 GIF
+// Sticker formats: 1 PNG, 2 APNG, 3 Lottie (Discord's drawn animations, a JSON file), 4 GIF
+const APNG_STICKER = 2;
 const LOTTIE_STICKER = 3;
+const GIF_STICKER = 4;
+// Animated files bigger than this keep only their first frame, so a sticker spam can't bloat a replay
+const MAX_ANIMATION_BYTES = 600 * 1024;
+const EMOJI_SIZE = 48;
+const EMOJI_TOKEN = /<(a?):(\w+):(\d+)>/g;
 
 // Messages arrive as raw gateway JSON
 export interface RawMessage {
@@ -34,6 +41,7 @@ export interface RawMessage {
 export interface RawEmoji {
     id?: string | null;
     name?: string | null;
+    animated?: boolean;
 }
 
 const typing = new Map<string, ReturnType<typeof setTimeout>>();
@@ -45,15 +53,38 @@ function nameOf(userId: string, guildId: string | null) {
     return (guildId && GuildMemberStore.getNick(guildId, userId)) || user?.globalName || user?.username || "unknown";
 }
 
-// Turns mentions, channel links, custom emoji and timestamps into the text Discord shows for them
+// Turns mentions, channel links and timestamps into the text Discord shows for them.
+// Custom emoji keep their <:name:id> token, so they can be drawn as pictures where they sit
 function readable(content: string, guildId: string | null) {
     return content
         .replace(/<@!?(\d+)>/g, (_, id: string) => `@${nameOf(id, guildId)}`)
         .replace(/<@&(\d+)>/g, (_, id: string) => `@${(guildId && GuildRoleStore.getRole(guildId, id)?.name) || "role"}`)
         .replace(/<#(\d+)>/g, (_, id: string) => `#${ChannelStore.getChannel(id)?.name ?? "channel"}`)
-        .replace(/<a?:(\w+):\d+>/g, ":$1:")
         .replace(/<t:(\d+)(?::\w)?>/g, (_, seconds: string) => new Date(Number(seconds) * 1000).toLocaleString())
         .slice(0, MAX_CONTENT);
+}
+
+async function fetchBlob(url: string) {
+    const response = await Promise.race([
+        fetch(url),
+        new Promise<never>((_, reject) => setTimeout(() => reject(new Error("timeout")), PREVIEW_TIMEOUT_MS))
+    ]);
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    return response.blob();
+}
+
+// Keeps a copy of each custom emoji, animated ones as their animation, in case the emoji is deleted later
+function readEmojis(content: string): Promise<ChatEmoji[]> {
+    const found = new Map<string, { name: string; animated: boolean; }>();
+    for (const [, animated, name, id] of content.matchAll(EMOJI_TOKEN)) found.set(id, { name, animated: animated === "a" });
+    return Promise.all([...found].map(async ([id, { name, animated }]) => {
+        let image: string | null = null;
+        try {
+            const blob = await fetchBlob(`https://cdn.discordapp.com/emojis/${id}.${animated ? "gif" : "webp"}?size=${EMOJI_SIZE}`);
+            if (blob.size <= MAX_ANIMATION_BYTES) image = await blobToDataUrl(blob);
+        } catch { }
+        return { id, name, animated, image };
+    }));
 }
 
 function attachmentKind(contentType = ""): ChatAttachment["kind"] {
@@ -72,7 +103,7 @@ function describeEmbed(embed: NonNullable<RawMessage["embeds"]>[number]) {
 }
 
 // Asks Discord's media proxy for a resized picture, so big uploads are not downloaded whole
-function sizedUrl(url: string, width?: number, height?: number) {
+export function sizedUrl(url: string, width?: number, height?: number) {
     const scale = width && height ? Math.min(1, PREVIEW_SIZE / Math.max(width, height)) : 1;
     const params = width && height ? `width=${Math.round(width * scale)}&height=${Math.round(height * scale)}` : `width=${PREVIEW_SIZE}`;
     return `${url}${url.includes("?") ? "&" : "?"}${params}&format=webp`;
@@ -80,15 +111,18 @@ function sizedUrl(url: string, width?: number, height?: number) {
 
 // Discord's file links expire after about a day, so a small copy of every picture is kept with the replay.
 // Videos and GIFs keep their first frame
-async function makePreview(url: string | undefined): Promise<string | null> {
+export async function makePreview(url: string | undefined): Promise<string | null> {
     if (!url) return null;
     try {
-        const response = await Promise.race([
-            fetch(url),
-            new Promise<never>((_, reject) => setTimeout(() => reject(new Error("timeout")), PREVIEW_TIMEOUT_MS))
-        ]);
-        if (!response.ok) return null;
-        const bitmap = await createImageBitmap(await response.blob());
+        return await previewOf(await fetchBlob(url));
+    } catch {
+        return null;
+    }
+}
+
+async function previewOf(source: Blob | HTMLCanvasElement): Promise<string | null> {
+    try {
+        const bitmap = await createImageBitmap(source);
         const scale = Math.min(1, PREVIEW_SIZE / Math.max(bitmap.width, bitmap.height));
         const canvas = new OffscreenCanvas(Math.max(1, Math.round(bitmap.width * scale)), Math.max(1, Math.round(bitmap.height * scale)));
         canvas.getContext("2d")!.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
@@ -119,11 +153,30 @@ async function readEmbed(embed: NonNullable<RawMessage["embeds"]>[number]): Prom
     return { label, preview: visual && picture ? await makePreview(sizedUrl(picture)) : null };
 }
 
+// Static stickers keep a picture. Animated ones also keep the animation: the APNG or GIF file, or the Lottie JSON
+// Discord draws its own stickers from, with a first frame rendered for places that can't animate
 async function readSticker(sticker: NonNullable<RawMessage["sticker_items"]>[number]): Promise<ChatVisual> {
-    const preview = sticker.format_type === LOTTIE_STICKER
-        ? null
-        : await makePreview(`https://media.discordapp.net/stickers/${sticker.id}.${sticker.format_type === 4 ? "gif" : "png"}?size=160`);
-    return { label: sticker.name, preview };
+    const label = sticker.name;
+    try {
+        if (sticker.format_type === LOTTIE_STICKER) {
+            const json = await (await fetchBlob(`https://discord.com/stickers/${sticker.id}.json`)).text();
+            if (json.length > MAX_ANIMATION_BYTES) return { label, preview: null };
+            const frames = lottieFrames(json, 160);
+            frames?.draw(0);
+            const preview = frames ? await previewOf(frames.canvas) : null;
+            frames?.destroy();
+            return { label, preview, lottie: json };
+        }
+        const animated = sticker.format_type === APNG_STICKER || sticker.format_type === GIF_STICKER;
+        const blob = await fetchBlob(`https://media.discordapp.net/stickers/${sticker.id}.${sticker.format_type === GIF_STICKER ? "gif" : "png"}?size=160${animated ? "&animated=true" : ""}`);
+        return {
+            label,
+            preview: await previewOf(blob),
+            animated: animated && blob.size <= MAX_ANIMATION_BYTES ? await blobToDataUrl(blob) : null
+        };
+    } catch {
+        return { label, preview: null };
+    }
 }
 
 function startTyping(userId: string) {
@@ -160,10 +213,11 @@ export async function onMessageCreate(channelId: string, message: RawMessage | u
     const reply = message.referenced_message;
     if (reply?.author) ensureParticipant(reply.author.id);
 
-    const [attachments, stickers, embeds] = await Promise.all([
+    const [attachments, stickers, embeds, emojis] = await Promise.all([
         Promise.all((message.attachments ?? []).map(readAttachment)),
         Promise.all((message.sticker_items ?? []).map(readSticker)),
-        Promise.all((message.embeds ?? []).map(readEmbed))
+        Promise.all((message.embeds ?? []).map(readEmbed)),
+        readEmojis(content)
     ]);
     if (channelId !== recordingChannel()) return;
 
@@ -176,7 +230,8 @@ export async function onMessageCreate(channelId: string, message: RawMessage | u
         attachments,
         stickers,
         embeds: embeds.filter((e): e is ChatVisual => !!e),
-        replyTo: reply?.author ? { userId: reply.author.id, content: readable(reply.content ?? "", guildId).slice(0, MAX_REPLY_QUOTE) } : null
+        emojis,
+        replyTo: reply?.author ? { userId: reply.author.id, content: readable(reply.content ?? "", guildId).replace(EMOJI_TOKEN, ":$2:").slice(0, MAX_REPLY_QUOTE) } : null
     });
 }
 
@@ -194,7 +249,8 @@ export async function onMessageUpdate(message: RawMessage | undefined) {
         if (known?.content !== content) {
             if (known) known.content = content;
             else seen.set(message.id, { userId, content, hasEmbeds: false });
-            pushEvent({ t, type: "message-edit", userId, messageId: message.id, content });
+            const emojis = await readEmojis(content);
+            if (recordingChannel() === channelId) pushEvent({ t, type: "message-edit", userId, messageId: message.id, content, emojis });
         }
     }
 
@@ -224,5 +280,5 @@ export function onTyping(channelId: string, userId: string | undefined, on: bool
 
 export function onReaction(channelId: string, messageId: string, userId: string | undefined, emoji: RawEmoji | undefined, added: boolean) {
     if (!userId || channelId !== recordingChannel()) return;
-    pushEvent({ t: Date.now(), type: "reaction", userId, messageId, emoji: emoji?.name ?? "❔", emojiId: emoji?.id ?? null, added });
+    pushEvent({ t: Date.now(), type: "reaction", userId, messageId, emoji: emoji?.name ?? "❔", emojiId: emoji?.id ?? null, animated: !!emoji?.animated, added });
 }
