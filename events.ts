@@ -53,6 +53,7 @@ const speaking = new Map<string, boolean>();
 const screenAudio = new Map<string, boolean>();
 const watching = new Map<string, boolean>();
 const knownParticipants = new Set<string>();
+const channelChangeListeners = new Set<() => void>();
 
 function flush() {
     if (!sinks || !queue.length) return;
@@ -104,7 +105,7 @@ async function resolveParticipant(userId: string, inGuild: string | null) {
     }]).catch(() => { });
 }
 
-function ensureParticipant(userId: string) {
+export function ensureParticipant(userId: string) {
     if (knownParticipants.has(userId)) return;
     knownParticipants.add(userId);
     resolveParticipant(userId, guildId);
@@ -137,12 +138,28 @@ function recordVoice(userId: string, flags: VoiceFlags) {
     if (!flags.inChannel || !flags.stream) endScreenShare(userId);
 }
 
+export const recordingChannel = () => channelId;
+export const recordingGuild = () => guildId;
+
+// For events recorded elsewhere, like chat. Dropped while no voice channel is being recorded
+export function pushEvent(event: ReplayEvent) {
+    if (!channelId) return;
+    queue.push(event);
+    ensureParticipant(event.userId);
+}
+
+// Runs before the recorded channel changes or recording stops, while the old channel is still current
+export function onRecordingChannelChange(listener: () => void) {
+    channelChangeListeners.add(listener);
+}
+
 export function startEvents(newSinks: Sinks) {
     sinks = newSinks;
     if (!flushTimer) flushTimer = setInterval(flush, FLUSH_INTERVAL_MS);
 }
 
 export function stopEvents() {
+    channelChangeListeners.forEach(listener => listener());
     if (flushTimer) clearInterval(flushTimer);
     flushTimer = null;
     flush();
@@ -158,6 +175,7 @@ export function stopEvents() {
 // Records who is in the channel right now. freshSession means the native buffer was just cleared and needs a new snapshot
 export function setEventChannel(id: string | null, freshSession: boolean) {
     if (id === channelId && !freshSession) return;
+    channelChangeListeners.forEach(listener => listener());
 
     if (channelId && channelId !== id) {
         for (const [userId, flags] of lastVoice) if (flags.inChannel) recordVoice(userId, { ...flags, inChannel: false });
