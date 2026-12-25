@@ -13,7 +13,9 @@ import { findByPropsLazy } from "@webpack";
 import { ChannelStore, ContextMenuApi, GuildMemberStore, Menu, PermissionsBits, PermissionStore, SelectedChannelStore, showToast, useCallback, useEffect, useMemo, useRef, UserStore, UserUtils, useState, useStateFromStores } from "@webpack/common";
 import type { KeyboardEvent, MouseEvent, PointerEvent } from "react";
 
-import { DeafenIcon, FolderIcon, JoinIcon, LeaveIcon, MicOffIcon, PauseIcon, PlayIcon, TrashIcon, VoiceChannelIcon, VolumeIcon, VolumeOffIcon } from "./icons";
+import { openExportModal } from "./export";
+import { DeafenIcon, FolderIcon, JoinIcon, LeaveIcon, MicOffIcon, PauseIcon, PlayIcon, TrashIcon, VideoIcon, VoiceChannelIcon, VolumeIcon, VolumeOffIcon } from "./icons";
+import { LiveIdentity, resolveIdentity } from "./identity";
 import { Native } from "./ipc";
 import { buildLanes, formatDate, formatTime, intersect, isInside, Lane, mergeSegments, padSegments, pickTickStep, Segment, subtract } from "./timeline";
 import type { Participant, ReplayMeta, ReplaySummary, Room } from "./types";
@@ -254,36 +256,17 @@ function Avatar({ src, name, talking }: { src: string | null; name: string; talk
         : <div className={cl("avatar", "avatar-fallback", talking && "avatar-talking")} aria-hidden="true">{name.charAt(0).toUpperCase()}</div>;
 }
 
-interface LiveIdentity {
-    name: string;
-    username: string;
-    avatar: string | null;
-    // The name saved with the replay, when the person goes by something else today
-    renamedFrom: string | null;
-}
-
-// Looks the person up by user id, which never changes, so renamed accounts and new avatars show as they are today.
-// The copy saved with the replay is only a fallback for accounts Discord cannot return anymore
+// Subscribes to the stores so the lane updates when Discord loads the account, then resolves it like the video export does
 function useLiveIdentity(participant: Participant, guildId: string | null): LiveIdentity {
-    const user = useStateFromStores([UserStore], () => UserStore.getUser(participant.id));
-    const member = useStateFromStores([GuildMemberStore], () => guildId ? GuildMemberStore.getMember(guildId, participant.id) : null);
+    useStateFromStores([UserStore], () => UserStore.getUser(participant.id));
+    useStateFromStores([GuildMemberStore], () => guildId ? GuildMemberStore.getMember(guildId, participant.id) : null);
 
     useEffect(() => {
         // Not cached when you share no server with them anymore, so ask the API. The store update re-renders this
         if (!UserStore.getUser(participant.id) && /^\d{15,}$/.test(participant.id)) UserUtils.getUser(participant.id).catch(() => { });
     }, [participant.id]);
 
-    if (!user) return { name: participant.name, username: participant.username, avatar: participant.avatar, renamedFrom: null };
-
-    // Discord only caches members of servers it has loaded. Without the member its server nickname is unknown,
-    // so keep the saved name rather than showing the username and calling that a rename
-    const name = guildId && !member ? participant.name : member?.nick || user.globalName || user.username;
-    return {
-        name,
-        username: user.username,
-        avatar: user.getAvatarURL(guildId ?? undefined, 64, false),
-        renamedFrom: name !== participant.name && participant.name !== "Unknown user" ? participant.name : null
-    };
+    return resolveIdentity(participant, guildId);
 }
 
 function openProfile(userId: string) {
@@ -653,6 +636,9 @@ function Player({ data, onDeleted, onShowPerson }: { data: LoadedReplay; onDelet
                     </div>
                 </div>
                 <div className={cl("player-actions")}>
+                    <Button size="small" onClick={() => { engine.pause(); setPlaying(false); openExportModal({ meta, mix: data.mix, you: data.you, lanes, volumes, otherSounds }); }}>
+                        <VideoIcon size={16} /> Export Video
+                    </Button>
                     <Button size="small" variant="secondary" onClick={() => Native.showReplay(meta.id)}>
                         <FolderIcon size={16} /> Show File
                     </Button>

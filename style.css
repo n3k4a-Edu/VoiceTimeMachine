@@ -1093,3 +1093,178 @@
     font-weight: 400;
     color: var(--text-muted);
 }
+
+/* Export and send dialogs share the viewer's colors and follow custom themes the same way */
+
+.vc-vr-export,
+.vc-vr-send {
+    --vr-accent: var(--brand-500);
+    --vr-panel: var(--background-base-lower);
+}
+
+.custom-theme-background .vc-vr-export,
+.custom-theme-background .vc-vr-send {
+    --vr-accent: var(--custom-theme-background);
+    --vr-panel: color-mix(in oklab, var(--custom-theme-base-color) 55%, transparent);
+
+    background:
+        linear-gradient(color-mix(in oklab, var(--custom-theme-base-color) 82%, transparent), color-mix(in oklab, var(--custom-theme-base-color) 82%, transparent)),
+        var(--custom-theme-background);
+}
+
+.vc-vr-export-content,
+.vc-vr-send-content {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    padding: 0 16px 16px;
+}
+
+.vc-vr-export-range {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 12px;
+}
+
+.vc-vr-export-field {
+    display: grid;
+    gap: 6px;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--text-muted);
+    text-transform: uppercase;
+}
+
+.vc-vr-export-notes {
+    display: grid;
+    gap: 6px;
+    margin: 0;
+    padding-left: 18px;
+    font-size: 14px;
+    color: var(--text-default);
+}
+
+.vc-vr-export-error {
+    padding: 8px 10px;
+    border-radius: 8px;
+    background: color-mix(in srgb, var(--status-danger) 15%, transparent);
+    font-size: 14px;
+    color: var(--text-strong);
+}
+
+.vc-vr-export-actions {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: 8px;
+}
+
+.vc-vr-export-stage {
+    font-size: 14px;
+    color: var(--text-default);
+    font-variant-numeric: tabular-nums;
+}
+
+.vc-vr-export-progress {
+    height: 8px;
+    overflow: hidden;
+    border-radius: 4px;
+    background: var(--background-mod-strong);
+}
+
+.vc-vr-export-progress-fill {
+    height: 100%;
+    background: var(--vr-accent);
+    transition: width 150ms linear;
+}
+
+.vc-vr-export-preview {
+    width: 100%;
+    border-radius: 10px;
+    background: #000;
+}
+
+.vc-vr-targets {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    max-height: 380px;
+    overflow-y: auto;
+}
+
+.vc-vr-targets-title {
+    padding: 4px 6px;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--text-muted);
+    text-transform: uppercase;
+}
+
+.vc-vr-target {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-height: 44px;
+    padding: 6px 8px;
+    border: none;
+    border-radius: 8px;
+    background: transparent;
+    text-align: left;
+    cursor: pointer;
+}
+
+.vc-vr-target:hover,
+.vc-vr-target:focus-visible {
+    background: var(--background-mod-normal);
+    outline: none;
+}
+
+.vc-vr-target-icon {
+    flex-shrink: 0;
+    width: 32px;
+    height: 32px;
+    border-radius: 50%;
+    object-fit: cover;
+}
+
+.vc-vr-target-icon-fallback {
+    display: grid;
+    place-items: center;
+    background: var(--background-mod-strong);
+    font-size: 14px;
+    font-weight: 600;
+    color: var(--text-strong);
+}
+
+.vc-vr-target-names {
+    display: grid;
+    min-width: 0;
+}
+
+.vc-vr-target-name {
+    overflow: hidden;
+    font-size: 15px;
+    font-weight: 600;
+    color: var(--text-strong);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.vc-vr-target-detail {
+    overflow: hidden;
+    font-size: 12px;
+    color: var(--text-muted);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.vc-vr-send-hint {
+    font-size: 12px;
+    color: var(--text-muted);
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .vc-vr-export-progress-fill {
+        transition: none;
+    }
+}
