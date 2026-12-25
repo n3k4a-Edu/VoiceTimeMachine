@@ -7,7 +7,7 @@
 import { DEAFEN_PATH, MIC_OFF_PATH, SCREEN_PATH, VOICE_CHANNEL_PATH } from "./icons";
 import { resolveIdentity } from "./identity";
 import { DEFAULT_SOUND_MS } from "./soundboard";
-import { formatTime, isInside, Lane, mergeSegments, screenKey, Segment, SOUNDBOARD_KEY, soundboardSegments } from "./timeline";
+import { buildChat, ChatMessage, contentAt, formatTime, isInside, Lane, mergeSegments, reactionsAt, screenKey, Segment, SOUNDBOARD_KEY, soundboardSegments } from "./timeline";
 import type { ReplayMeta, Room } from "./types";
 import { MuxFrame, muxWebM } from "./webm";
 
@@ -34,6 +34,10 @@ const OVERHEAD = 0.03;
 const GAIN_BLOCK = 480;
 const FEED_ITEMS = 8;
 const FEED_BOTTOM = 590;
+// Where the chat panel starts in the right column when the replay has chat
+const CHAT_TOP = 372;
+const CHAT_PICTURES = 3;
+const CHAT_PICTURE_H = 64;
 // Most people the video draws at once; everyone past this is a "+N"
 const MAX_VISIBLE = 200;
 // Below this tile height names stop being readable, so a crowd switches to small pictures
@@ -340,7 +344,7 @@ function fitGrid(count: number, box: Box, gap: number, aspect: number) {
 }
 
 // Collects every moment the picture changes, snapped to stepMs and limited to the exported range
-function frameTimes(lanes: Lane[], rooms: Room[], startMs: number, endMs: number, soundDurations: Record<string, number>, stepMs: number) {
+function frameTimes(lanes: Lane[], rooms: Room[], chat: ChatMessage[], startMs: number, endMs: number, soundDurations: Record<string, number>, stepMs: number) {
     const times = new Set<number>([startMs]);
     const add = (t: number) => {
         if (t < startMs || t >= endMs) return;
@@ -351,7 +355,7 @@ function frameTimes(lanes: Lane[], rooms: Room[], startMs: number, endMs: number
     for (let t = startMs; t < endMs; t += KEYFRAME_EVERY_MS) add(t);
     for (const room of rooms) add(room.t);
     for (const lane of lanes) {
-        for (const segment of [...lane.speaking, ...lane.present, ...lane.muted, ...lane.deafened, ...lane.streaming, ...lane.screenAudio, ...lane.watched, ...lane.audience]) {
+        for (const segment of [...lane.speaking, ...lane.present, ...lane.muted, ...lane.deafened, ...lane.streaming, ...lane.screenAudio, ...lane.watched, ...lane.audience, ...lane.typing]) {
             add(segment.start);
             add(segment.end);
         }
@@ -361,6 +365,12 @@ function frameTimes(lanes: Lane[], rooms: Room[], startMs: number, endMs: number
         }
     }
 
+    for (const message of chat) {
+        add(message.t);
+        message.edits.forEach(e => add(e.t));
+        if (message.deletedAt != null) add(message.deletedAt);
+        message.reactions.forEach(r => add(r.t));
+    }
     return [...times].filter(t => t < endMs).sort((a, b) => a - b);
 }
 
@@ -432,6 +442,13 @@ export async function exportVideo(options: ExportOptions): Promise<ExportResult>
     const icons = { micOff: new Path2D(MIC_OFF_PATH), deafen: new Path2D(DEAFEN_PATH), voice: new Path2D(VOICE_CHANNEL_PATH), screen: new Path2D(SCREEN_PATH) };
     const activity = mergeSegments(lanes.flatMap(l => l.speaking), 0);
     const feed = buildFeed(lanes, rooms, names, meta.durationMs, colors);
+    const chat = buildChat(meta);
+    // Pictures sent in the chat, from the small copies kept with the replay
+    const chatPictures = new Map(await mapLimit(
+        [...new Set(chat.flatMap(m => [...m.attachments, ...m.stickers, ...m.embeds].map(v => v.preview).filter((p): p is string => !!p)))],
+        6,
+        async src => [src, await loadImage(src)] as const
+    ));
     // Time out of voice is cut from the audio, so the wall clock jumps forward at each gap
     const wallClock = (t: number) => meta.startedAt + t + gaps.filter(g => g.t <= t).reduce((sum, g) => sum + g.durationMs, 0);
     const clockFormat = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit", second: "2-digit" });
@@ -624,6 +641,23 @@ export async function exportVideo(options: ExportOptions): Promise<ExportResult>
             ctx.font = `600 ${Math.round(Math.max(13, Math.min(22, size * 0.2)))}px ${FONT}`;
             ctx.fillText(fitText(ctx, name, w - 28), cx, Math.min(y + h - 10, cy + size / 2 + Math.max(22, size * 0.3)));
 
+            // Typing in the chat: three dots in the corner, like Discord's typing indicator
+            if (isInside(lane.typing, t)) {
+                const pillW = compact ? 34 : 42;
+                const pillH = compact ? 16 : 20;
+                const px = x + 10;
+                const py = y + h - pillH - 10;
+                roundRect(ctx, px, py, pillW, pillH, pillH / 2);
+                ctx.fillStyle = "rgba(0, 0, 0, 0.55)";
+                ctx.fill();
+                ctx.fillStyle = colors.text;
+                for (let i = 0; i < 3; i++) {
+                    ctx.beginPath();
+                    ctx.arc(px + pillW / 2 + (i - 1) * pillW * 0.24, py + pillH / 2, pillH * 0.13, 0, Math.PI * 2);
+                    ctx.fill();
+                }
+            }
+
             const deafened = isInside(lane.deafened, t);
             if (deafened || isInside(lane.muted, t)) {
                 const badgeSize = compact ? 24 : 30;
@@ -719,7 +753,12 @@ export async function exportVideo(options: ExportOptions): Promise<ExportResult>
 
             const talking = people.filter(l => isInside(l.speaking, t));
             const screens = people.filter(l => isInside(l.screenAudio, t));
-            const parts = [talking.length && `Talking: ${listNames(talking)}`, screens.length && `Screen audio: ${listNames(screens)}`].filter(Boolean) as string[];
+            const typers = people.filter(l => isInside(l.typing, t));
+            const parts = [
+                talking.length && `Talking: ${listNames(talking)}`,
+                screens.length && `Screen audio: ${listNames(screens)}`,
+                typers.length && `Typing: ${listNames(typers)}`
+            ].filter(Boolean) as string[];
             const captionY = box.y + box.h - 10;
             roundRect(ctx, box.x, captionY - 22, box.w, caption, 10);
             ctx.fillStyle = "rgba(0, 0, 0, 0.3)";
@@ -733,6 +772,120 @@ export async function exportVideo(options: ExportOptions): Promise<ExportResult>
             ctx.font = `600 15px ${FONT}`;
             ctx.fillText(fitText(ctx, parts.length ? parts.join("  ·  ") : "Nobody is talking", box.w - 40), box.x + 30, captionY - 2);
             return shown.length;
+        };
+
+        // The voice channel's chat at this moment: newest at the bottom, edits and deletes as they happened, then who is typing
+        const drawChat = (x: number, w: number) => {
+            const top = CHAT_TOP;
+            const bottom = FEED_BOTTOM;
+            roundRect(ctx, x, top, w, bottom - top, 12);
+            ctx.fillStyle = colors.panel;
+            ctx.fill();
+            ctx.textAlign = "left";
+            ctx.fillStyle = colors.subtle;
+            ctx.font = `700 13px ${FONT}`;
+            ctx.fillText("CHAT", x, top - 8);
+
+            const typers = lanes.filter(l => isInside(l.typing, t));
+            let y = bottom - 10;
+            if (typers.length) {
+                ctx.font = `600 12px ${FONT}`;
+                ctx.fillStyle = colors.muted;
+                for (let i = 0; i < 3; i++) {
+                    ctx.beginPath();
+                    ctx.arc(x + 16 + i * 7, y - 5, 2.5, 0, Math.PI * 2);
+                    ctx.fill();
+                }
+                const who = typers.slice(0, 2).map(nameOf).join(", ") + (typers.length > 2 ? ` +${typers.length - 2}` : "");
+                ctx.fillText(fitText(ctx, `${who} ${typers.length === 1 ? "is" : "are"} typing…`, w - 50), x + 40, y);
+                y -= 22;
+            }
+
+            const textX = x + 44;
+            const textW = w - 56;
+            const shown = chat.filter(m => m.t <= t && m.sentInReplay);
+            for (let i = shown.length - 1; i >= 0; i--) {
+                const message = shown[i];
+                const deleted = message.deletedAt != null && message.deletedAt <= t;
+                const edited = message.edits.some(e => e.t <= t);
+                const content = contentAt(message, t);
+                // Things with a picture are drawn as pictures, the rest are named
+                const pictures = [...message.attachments, ...message.stickers, ...message.embeds]
+                    .map(v => v.preview && chatPictures.get(v.preview))
+                    .filter((p): p is ImageBitmap => !!p)
+                    .slice(0, CHAT_PICTURES);
+                const extras = [
+                    ...message.attachments.filter(a => !a.preview).map(a => `📎 ${a.name}`),
+                    ...message.stickers.filter(v => !v.preview).map(v => `Sticker: ${v.label}`),
+                    ...message.embeds.filter(v => !v.preview).map(v => v.label)
+                ];
+                const reactions = reactionsAt(message, t).map(r => `${r.emoji} ${r.users.size}`).join("  ");
+
+                ctx.font = `500 14px ${FONT}`;
+                const lines = content ? wrapText(ctx, content, textW, 3) : [];
+                const extraLine = extras.length ? fitText(ctx, extras.join(" · "), textW) : null;
+                const height = 22 + lines.length * 18 + (extraLine ? 18 : 0) + (pictures.length ? CHAT_PICTURE_H + 8 : 0) + (reactions ? 18 : 0) + 8;
+                if (y - height < top + 8) break;
+                const lane = lanes.find(l => l.participant.id === message.userId);
+                let lineY = y - height + 18;
+
+                if (lane) drawFacePicture(lane, x + 12, lineY - 13, 24);
+                ctx.textAlign = "left";
+                ctx.fillStyle = colors.text;
+                ctx.font = `700 14px ${FONT}`;
+                const name = fitText(ctx, lane ? nameOf(lane) : "Someone", textW - 90);
+                ctx.fillText(name, textX, lineY);
+                const nameWidth = ctx.measureText(name).width;
+                ctx.fillStyle = deleted ? colors.red : colors.subtle;
+                ctx.font = `500 11px ${FONT}`;
+                ctx.fillText(deleted ? "deleted" : `${new Date(wallClock(message.t)).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}${edited ? " · edited" : ""}`, textX + nameWidth + 8, lineY);
+
+                ctx.font = `500 14px ${FONT}`;
+                ctx.fillStyle = deleted ? colors.subtle : colors.text;
+                for (const line of lines) {
+                    lineY += 18;
+                    ctx.fillText(line, textX, lineY);
+                    if (deleted) ctx.fillRect(textX, lineY - 5, ctx.measureText(line).width, 1.5);
+                }
+                if (extraLine) {
+                    lineY += 18;
+                    ctx.fillStyle = colors.muted;
+                    ctx.fillText(extraLine, textX, lineY);
+                }
+                if (pictures.length) {
+                    let px = textX;
+                    const py = lineY + 8;
+                    for (const picture of pictures) {
+                        const pw = Math.min(CHAT_PICTURE_H * 1.8, picture.width * CHAT_PICTURE_H / picture.height, textX + textW - px);
+                        if (pw < 24) break;
+                        ctx.save();
+                        roundRect(ctx, px, py, pw, CHAT_PICTURE_H, 6);
+                        ctx.clip();
+                        // Cover the box like an object-fit: cover image
+                        const scale = Math.max(pw / picture.width, CHAT_PICTURE_H / picture.height);
+                        ctx.drawImage(picture, px + (pw - picture.width * scale) / 2, py + (CHAT_PICTURE_H - picture.height * scale) / 2, picture.width * scale, picture.height * scale);
+                        ctx.restore();
+                        if (deleted) {
+                            ctx.fillStyle = "rgba(0, 0, 0, 0.55)";
+                            ctx.fillRect(px, py, pw, CHAT_PICTURE_H);
+                        }
+                        px += pw + 6;
+                    }
+                    lineY += CHAT_PICTURE_H + 8;
+                }
+                if (reactions) {
+                    lineY += 18;
+                    ctx.font = `500 13px ${EMOJI_FONT}`;
+                    ctx.fillStyle = colors.muted;
+                    ctx.fillText(fitText(ctx, reactions, textW), textX, lineY);
+                }
+                y -= height;
+            }
+            if (!shown.length) {
+                ctx.fillStyle = colors.subtle;
+                ctx.font = `500 14px ${FONT}`;
+                ctx.fillText("No messages yet", x + 16, top + 28);
+            }
         };
 
         const speakersShown = drawPeople(speakers, area);
@@ -764,8 +917,10 @@ export async function exportVideo(options: ExportOptions): Promise<ExportResult>
             }
         }
 
-        // Activity feed: what happened most recently, with the real time it happened
+        // Activity feed: what happened most recently, with the real time it happened.
+        // With chat in the replay, the column splits and the lower part shows the chat like Discord does
         const feedX = 950;
+        const feedBottom = chat.length ? CHAT_TOP - 24 : FEED_BOTTOM;
         ctx.textAlign = "left";
         ctx.fillStyle = colors.subtle;
         ctx.font = `700 13px ${FONT}`;
@@ -777,7 +932,7 @@ export async function exportVideo(options: ExportOptions): Promise<ExportResult>
             ctx.font = `600 15px ${FONT}`;
             const lines = wrapText(ctx, item.text, 266, 2);
             const height = 30 + lines.length * 19;
-            if (feedY + height > FEED_BOTTOM) break;
+            if (feedY + height > feedBottom) break;
             roundRect(ctx, feedX, feedY, 290, height, 10);
             ctx.fillStyle = colors.panel;
             ctx.fill();
@@ -795,6 +950,8 @@ export async function exportVideo(options: ExportOptions): Promise<ExportResult>
             ctx.font = `500 14px ${FONT}`;
             ctx.fillText("Nothing yet", feedX, 180);
         }
+
+        if (chat.length) drawChat(feedX, 290);
 
         // Progress bar with speech activity, elapsed time and the real clock time
         roundRect(ctx, 40, 610, WIDTH - 80, 76, 16);
@@ -855,7 +1012,7 @@ export async function exportVideo(options: ExportOptions): Promise<ExportResult>
     });
     videoEncoder.configure(videoConfig);
 
-    const times = frameTimes(lanes, rooms, startMs, endMs, options.soundDurations, Math.round(1000 / quality.fps));
+    const times = frameTimes(lanes, rooms, chat, startMs, endMs, options.soundDurations, Math.round(1000 / quality.fps));
     let nextKey = startMs;
     for (let i = 0; i < times.length; i++) {
         if (signal.aborted || encoderError) break;
