@@ -1,5 +1,7 @@
 .vc-vr-modal {
     --vr-accent: var(--brand-500);
+    /* Same accent as an image, for layered backgrounds where a plain color is not allowed */
+    --vr-accent-image: linear-gradient(var(--brand-500), var(--brand-500));
     --vr-panel: var(--background-base-lower);
     --vr-ring-gap: var(--background-base-lower);
 
@@ -11,6 +13,7 @@
 /* Discord's custom (Nitro) themes paint a gradient behind translucent surfaces. Follow it instead of the flat modal color */
 .custom-theme-background .vc-vr-modal {
     --vr-accent: var(--custom-theme-background);
+    --vr-accent-image: var(--custom-theme-background);
     --vr-panel: color-mix(in oklab, var(--custom-theme-base-color) 55%, transparent);
     --vr-ring-gap: var(--custom-theme-base-color);
 
@@ -282,7 +285,7 @@
     color: var(--status-danger);
 }
 
-/* The filled part shows the accent (a gradient under custom themes), the rest is covered by a flat rail color */
+/* The accent layer is sized to the value, so the translucent rail color underneath never shows the accent through it */
 .vc-vr-volume input[type="range"] {
     flex: 1;
     min-width: 50px;
@@ -290,8 +293,8 @@
     margin: 0;
     border-radius: 2px;
     background:
-        linear-gradient(to right, transparent var(--vr-volume), var(--background-mod-strong) var(--vr-volume)),
-        var(--vr-accent);
+        var(--vr-accent-image) no-repeat 0 0 / var(--vr-volume) 100%,
+        var(--background-mod-strong);
     cursor: pointer;
     appearance: none;
 }
@@ -403,7 +406,7 @@
 }
 
 .vc-vr-lane {
-    min-height: 54px;
+    min-height: 74px;
     border-bottom: 1px solid var(--border-subtle);
 }
 
@@ -667,4 +670,16 @@
     .vc-vr-list-item {
         transition: none;
     }
+}
+
+.vc-vr-band-blanked,
+.vc-vr-swatch-blanked {
+    background: repeating-linear-gradient(45deg, color-mix(in srgb, var(--text-muted) 30%, transparent) 0 2px, transparent 2px 6px);
+}
+
+.vc-vr-band-blanked {
+    position: absolute;
+    top: 4px;
+    bottom: 4px;
+    border-radius: 4px;
 }
