@@ -380,7 +380,7 @@ function LaneRow({ lane, ms, durationMs, solo, canSolo, overlaps, blanked, marke
                 {lane.leaves.map(t => (
                     <div key={`l${t}`} className={cl("marker", "marker-leave")} style={{ left: percent(t, durationMs) }} title={`Left at ${formatTime(t)}`}><LeaveIcon size={10} /></div>
                 ))}
-                {markers.map(m => <div key={`${m.kind}${m.t}`} className={cl("marker-line", `marker-line-${m.kind}`)} style={{ left: percent(m.t, durationMs) }} />)}
+                {markers.map(m => <div key={`${m.kind}${m.t}`} className={cl("marker-line", `marker-line-${m.kind}`)} style={{ left: percent(m.t, durationMs) }} title={m.title} />)}
                 <div className={cl("playhead")} />
             </div>
         </div>
@@ -452,20 +452,26 @@ function Player({ data, onDeleted }: { data: LoadedReplay; onDeleted(): void; })
         () => meta.rooms?.length ? meta.rooms : [{ t: 0, channelId: "", guildName: meta.guildName, channelName: meta.channelName }],
         [meta]
     );
-    const markers = useMemo<Marker[]>(() => [
-        ...rooms.slice(1).map(r => ({
-            t: r.t,
-            kind: "room" as const,
-            label: `→ ${r.channelName}`,
-            title: `Moved to ${r.guildName ? `${r.guildName} - ` : ""}${r.channelName}`
-        })),
-        ...(meta.gaps ?? []).map(g => ({
-            t: g.t,
-            kind: "gap" as const,
-            label: `Out ${formatTime(g.durationMs)}`,
-            title: `You were out of voice for ${formatTime(g.durationMs)}. That time is cut from the audio`
-        }))
-    ], [meta, rooms]);
+    const markers = useMemo<Marker[]>(() => {
+        const list: Marker[] = [
+            ...rooms.slice(1).map(r => ({
+                t: r.t,
+                kind: "room" as const,
+                label: `→ ${r.channelName}`,
+                title: `Moved to ${r.guildName ? `${r.guildName} - ` : ""}${r.channelName}`
+            })),
+            ...(meta.gaps ?? []).map(g => ({
+                t: g.t,
+                kind: "gap" as const,
+                label: `Out ${formatTime(g.durationMs)}`,
+                title: `You were out of voice for ${formatTime(g.durationMs)}. That time is cut from the audio`
+            }))
+        ].sort((a, b) => a.t - b.t);
+
+        // Labels of markers that sit almost on top of the next one would overlap, so only the last of them keeps its label
+        const minGap = meta.durationMs * 0.06;
+        return list.map((m, i) => list[i + 1] && list[i + 1].t - m.t < minGap ? { ...m, label: "" } : m);
+    }, [meta, rooms]);
     const soloLane = lanes.find(l => l.participant.id === solo) ?? null;
     const soloSegments = useMemo(
         () => soloLane ? computeSoloSegments(soloLane, lanes, meta.hasYou, includeOverlaps, blanked) : [],
@@ -644,7 +650,7 @@ function Player({ data, onDeleted }: { data: LoadedReplay; onDeleted(): void; })
                     <div className={cl("axis")}>
                         <div className={cl("axis-spacer")} />
                         <div className={cl("axis-track")}>
-                            {markers.map(m => (
+                            {markers.filter(m => m.label).map(m => (
                                 <span key={`${m.kind}${m.t}`} className={cl("axis-marker", `axis-marker-${m.kind}`)} style={{ left: percent(m.t, durationMs) }} title={m.title}>
                                     {m.label}
                                 </span>
