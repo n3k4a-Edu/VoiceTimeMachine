@@ -10,7 +10,7 @@ import { app, BrowserWindow, dialog, globalShortcut, IpcMainInvokeEvent, Notific
 import addonBase64 from "file://voice_capture.node?base64";
 import { existsSync, mkdirSync, writeFileSync } from "fs";
 import { mkdir, readdir, readFile, rm, writeFile } from "fs/promises";
-import { join } from "path";
+import { basename, join } from "path";
 
 import { bufferedMs, Chunk, createBufferState, DATA_FOLDER, lastRecordedEnd, recordedMsBetween, replayPaths, saveState, trimState, WAV_HEADER_SIZE } from "./buffer";
 import { clearSpool, deleteRecovery, findRecovery, flushSpool, loadRecovery, spoolChunk, spoolEvents } from "./spool";
@@ -427,6 +427,18 @@ export async function saveVideo(_: IpcMainInvokeEvent, id: string, data: Uint8Ar
 export function showVideo(_: IpcMainInvokeEvent, id: string) {
     const path = videoPath(id);
     if (existsSync(path)) shell.showItemInFolder(path);
+}
+
+export async function saveSound(_: IpcMainInvokeEvent, fileName: string, data: Uint8Array) {
+    const safeName = basename(fileName).replace(/[<>:"/\\|?*\x00-\x1f]/g, "") || "sound.mp3";
+    const result = await dialog.showSaveDialog({
+        title: "Save soundboard sound",
+        defaultPath: join(app.getPath("downloads"), safeName),
+        filters: [{ name: "Audio", extensions: ["mp3", "ogg"] }]
+    });
+    if (result.canceled || !result.filePath) return null;
+    await writeFile(result.filePath, data);
+    return result.filePath;
 }
 
 export async function deleteReplay(_: IpcMainInvokeEvent, id: string) {
