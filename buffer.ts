@@ -7,8 +7,8 @@
 // Main process only: imported by native.ts and spool.ts, never by the renderer
 
 import { existsSync } from "fs";
-import { mkdir, writeFile } from "fs/promises";
-import { basename, join } from "path";
+import { mkdir, open, readFile, writeFile } from "fs/promises";
+import { join } from "path";
 
 import type { Participant, ReplayConfig, ReplayEvent, ReplayMeta, Room } from "./types";
 
@@ -194,9 +194,19 @@ export function roomsLabel(rooms: { guildName: string; channelName: string; }[])
     return names.length > 3 ? `${names[0]} + ${names.length - 1} more` : names.join(" + ");
 }
 
+// Replays are kept in a folder per day: ids look like "2026-12-24/<name>". Older replays have no day folder
+const REPLAY_ID = /^(?:\d{4}-\d{2}-\d{2}\/)?[^/\\]+$/;
+
+export function dayFolder(t: number) {
+    const date = new Date(t);
+    const pad = (n: number) => String(n).padStart(2, "0");
+    return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+}
+
 export function replayPaths(folder: string, id: string) {
     // Ids come from the renderer, so never let them point outside the replay folder
-    if (!id || basename(id) !== id || id.startsWith(".")) throw new Error("Invalid replay id");
+    const name = id.split("/").pop() ?? "";
+    if (!REPLAY_ID.test(id) || !name || name.startsWith(".")) throw new Error("Invalid replay id");
     const data = join(folder, DATA_FOLDER, id);
     return { wav: join(folder, `${id}.wav`), data, meta: join(data, "meta.json"), you: join(data, "you.wav") };
 }
@@ -212,6 +222,8 @@ export interface SaveOptions {
     seconds?: number;
     recovered?: boolean;
     auto?: boolean;
+    // An automatic replay still growing: the part is added to its end instead of becoming a new replay
+    appendTo?: string;
 }
 
 // "empty", "short" and "silent" mean there was nothing worth saving, anything else is a real failure
@@ -219,7 +231,7 @@ export type SaveOutput =
     | { ok: true; replayId: string; path: string; seconds: number; }
     | { ok: false; error: string; code?: "empty" | "short" | "silent"; };
 
-export async function saveState(state: BufferState, { config, folder, participants, endMs, fromMs: windowStart = -Infinity, seconds, recovered, auto }: SaveOptions): Promise<SaveOutput> {
+export async function saveState(state: BufferState, { config, folder, participants, endMs, fromMs: windowStart = -Infinity, seconds, recovered, auto, appendTo }: SaveOptions): Promise<SaveOutput> {
     const ranges = closeRanges(state.recorded, endMs)
         .map(r => ({ start: Math.max(r.start, windowStart), end: Math.min(r.end, endMs) }))
         .filter(r => r.end > r.start);
@@ -237,7 +249,7 @@ export async function saveState(state: BufferState, { config, folder, participan
 
     const pieceFrames = pieces.map(p => msToFrames(p.end - p.start));
     const totalFrames = pieceFrames.reduce((a, b) => a + b, 0);
-    if (totalFrames < SAMPLE_RATE / 2) return { ok: false, code: "short", error: "Less than half a second is buffered." };
+    if (totalFrames < SAMPLE_RATE / 2 && !appendTo) return { ok: false, code: "short", error: "Less than half a second is buffered." };
 
     const viewer = closeRanges(state.viewerPlayback, endMs)
         .map(r => ({ start: r.start - VIEWER_PAD_BEFORE_MS, end: r.end + VIEWER_PAD_AFTER_MS }));
@@ -270,11 +282,13 @@ export async function saveState(state: BufferState, { config, folder, participan
     const micGain = config.micVolume / 100;
     const mixed = mix(loopback, mic, micGain);
 
+    // A growing automatic replay keeps its silences so its clock stays right, and keeps its tail for the next part.
+    // Only the very start of a new one is trimmed
     let [from, to] = [0, mixed.length];
-    if (config.trimSilence) {
+    if (config.trimSilence && !appendTo) {
         const bounds = silenceBounds(mixed);
         if (!bounds) return { ok: false, code: "silent", error: `The last ${Math.round(framesToMs(totalFrames) / 1000)} seconds were completely silent.` };
-        [from, to] = bounds;
+        [from, to] = auto ? [bounds[0], mixed.length] : bounds;
     }
 
     const fromMs = framesToMs(from);
@@ -296,11 +310,14 @@ export async function saveState(state: BufferState, { config, folder, participan
         if (event.t > first) break;
         stateAtStart.set(eventKey(event), event);
     }
-    const metaEvents: ReplayEvent[] = [
-        ...[...stateAtStart.values()]// A soundboard play is a moment, not a state, so it never carries over to the start of a replay
-        .filter(e => e.type === "voice" ? e.inChannel : "on" in e && e.on).map(e => ({ ...e, t: 0 })),
-        ...state.events.filter(e => e.t > first && e.t <= last).map(e => ({ ...e, t: place(e.t) }))
-    ];
+    // A part added to a growing replay continues its state, so it only needs what happened since the last part
+    const metaEvents: ReplayEvent[] = appendTo
+        ? state.events.filter(e => e.t > windowStart && e.t <= last).map(e => ({ ...e, t: place(e.t) }))
+        : [
+            ...[...stateAtStart.values()]// A soundboard play is a moment, not a state, so it never carries over to the start of a replay
+            .filter(e => e.type === "voice" ? e.inChannel : "on" in e && e.on).map(e => ({ ...e, t: 0 })),
+            ...state.events.filter(e => e.t > first && e.t <= last).map(e => ({ ...e, t: place(e.t) }))
+        ];
 
     const roomAtStart = [...state.rooms].reverse().find(r => r.t <= first) ?? state.rooms[0];
     const rooms: Room[] = [];
@@ -315,16 +332,35 @@ export async function saveState(state: BufferState, { config, folder, participan
         .filter(r => r.end > r.start);
     const gaps = pieces.slice(1).map((piece, i) => ({ t: place(piece.start), durationMs: Math.round(piece.start - pieces[i].end) }));
 
-    const lastRoom = rooms[rooms.length - 1];
-    const baseName = sanitize(`${recovered ? "Recovered - " : ""}${roomsLabel(rooms)} - ${formatDate(new Date(last))}`);
-
-    await mkdir(join(folder, DATA_FOLDER), { recursive: true });
-    let replayId = baseName;
-    for (let n = 2; existsSync(replayPaths(folder, replayId).wav) || existsSync(replayPaths(folder, replayId).data); n++) replayId = `${baseName} (${n})`;
-    const paths = replayPaths(folder, replayId);
-
     const userIds = new Set(metaEvents.map(e => e.userId));
     if (mic) userIds.add(config.selfId);
+    const partParticipants = [...userIds].map(id => participants.get(id) ?? { id, name: "Unknown user", username: id, avatar: null });
+    const partGaps = gaps.filter(g => g.durationMs >= 1000 && g.t > 0 && g.t < durationMs);
+
+    if (appendTo) {
+        return appendPart(folder, appendTo, {
+            mixed: mixed.subarray(from, to),
+            mic: mic ? (mic as Int16Array).subarray(from, to) : null,
+            durationMs,
+            createdAt: last,
+            events: metaEvents,
+            rooms,
+            blanked,
+            gaps: partGaps,
+            firstMs: first,
+            participants: partParticipants
+        });
+    }
+
+    const lastRoom = rooms[rooms.length - 1];
+    const baseName = sanitize(`${recovered ? "Recovered - " : ""}${roomsLabel(rooms)} - ${formatDate(new Date(last))}`);
+    const day = dayFolder(first);
+
+    await mkdir(join(folder, DATA_FOLDER, day), { recursive: true });
+    await mkdir(join(folder, day), { recursive: true });
+    let replayId = `${day}/${baseName}`;
+    for (let n = 2; existsSync(replayPaths(folder, replayId).wav) || existsSync(replayPaths(folder, replayId).data); n++) replayId = `${day}/${baseName} (${n})`;
+    const paths = replayPaths(folder, replayId);
 
     const meta: ReplayMeta = {
         version: 1,
@@ -337,13 +373,13 @@ export async function saveState(state: BufferState, { config, folder, participan
         hasYou: mic != null,
         micGain,
         selfId: config.selfId,
-        participants: [...userIds].map(id => participants.get(id) ?? { id, name: "Unknown user", username: id, avatar: null }),
+        participants: partParticipants,
         events: metaEvents,
         blanked,
         rooms,
         // Capture restarts within a second (settings changes, quick reconnects) are not worth a marker,
         // and gaps at the very start or end only touch audio that silence trimming removed
-        gaps: gaps.filter(g => g.durationMs >= 1000 && g.t > 0 && g.t < durationMs),
+        gaps: partGaps,
         recovered,
         auto
     };
@@ -354,4 +390,80 @@ export async function saveState(state: BufferState, { config, folder, participan
     await writeFile(paths.meta, JSON.stringify(meta));
 
     return { ok: true, replayId, path: paths.wav, seconds: Math.round(durationMs / 1000) };
+}
+
+interface Part {
+    mixed: Int16Array;
+    mic: Int16Array | null;
+    durationMs: number;
+    createdAt: number;
+    events: ReplayEvent[];
+    rooms: Room[];
+    blanked: Range[];
+    gaps: { t: number; durationMs: number; }[];
+    // Clock time the part's audio starts. Time since the replay's last audio has none, like time out of voice or Discord restarting
+    firstMs: number;
+    participants: Participant[];
+}
+
+// Writes PCM after the end of a WAV file and fixes the sizes in its header
+async function appendWav(path: string, pcm: Int16Array) {
+    const handle = await open(path, "r+");
+    try {
+        const { size } = await handle.stat();
+        await handle.write(Buffer.from(pcm.buffer, pcm.byteOffset, pcm.byteLength), 0, pcm.byteLength, size);
+        const dataBytes = size - WAV_HEADER_SIZE + pcm.byteLength;
+        const field = Buffer.alloc(4);
+        field.writeUInt32LE(dataBytes + WAV_HEADER_SIZE - 8, 0);
+        await handle.write(field, 0, 4, 4);
+        field.writeUInt32LE(dataBytes, 0);
+        await handle.write(field, 0, 4, WAV_HEADER_SIZE - 4);
+    } finally {
+        await handle.close();
+    }
+}
+
+// Your mic track starts with silence when you first talk partway into a growing replay
+async function writeSilence(path: string, ms: number) {
+    await writeFile(path, encodeWav(new Int16Array(0)));
+    const block = new Int16Array(SAMPLE_RATE * 10);
+    for (let left = msToFrames(ms); left > 0; left -= block.length) await appendWav(path, left >= block.length ? block : block.subarray(0, left));
+}
+
+// Adds a part to the end of a growing automatic replay: its audio after the audio, its events shifted by the length already there
+async function appendPart(folder: string, id: string, part: Part): Promise<SaveOutput> {
+    const paths = replayPaths(folder, id);
+    const meta: ReplayMeta = JSON.parse(await readFile(paths.meta, "utf8"));
+    const offset = meta.durationMs;
+    // Clock time the replay's audio reached so far, before this part moves it on
+    const previousEnd = meta.createdAt;
+    const shift = <T extends { t: number; }>(item: T) => ({ ...item, t: item.t + offset });
+
+    await appendWav(paths.wav, part.mixed);
+    if (part.mic || existsSync(paths.you)) {
+        if (!existsSync(paths.you)) await writeSilence(paths.you, offset);
+        await appendWav(paths.you, part.mic ?? new Int16Array(part.mixed.length));
+    }
+
+    meta.durationMs += part.durationMs;
+    meta.createdAt = part.createdAt;
+    meta.hasYou ||= part.mic != null;
+    meta.events.push(...part.events.map(shift));
+    meta.rooms ??= [];
+    for (const room of part.rooms) if (meta.rooms[meta.rooms.length - 1]?.channelId !== room.channelId) meta.rooms.push(shift(room));
+    const lastRoom = meta.rooms[meta.rooms.length - 1];
+    if (lastRoom) [meta.guildName, meta.channelName] = [lastRoom.guildName, lastRoom.channelName];
+    meta.blanked = [...meta.blanked ?? [], ...part.blanked.map(r => ({ start: r.start + offset, end: r.end + offset }))];
+    meta.gaps = [
+        ...meta.gaps ?? [],
+        ...part.firstMs - previousEnd >= 1000 ? [{ t: offset, durationMs: Math.round(part.firstMs - previousEnd) }] : [],
+        ...part.gaps.map(shift)
+    ];
+    for (const person of part.participants) {
+        const known = meta.participants.findIndex(p => p.id === person.id);
+        if (known < 0) meta.participants.push(person);
+        else meta.participants[known] = person;
+    }
+    await writeFile(paths.meta, JSON.stringify(meta));
+    return { ok: true, replayId: id, path: paths.wav, seconds: Math.round(meta.durationMs / 1000) };
 }
