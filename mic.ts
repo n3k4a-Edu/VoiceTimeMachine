@@ -23,6 +23,7 @@ type PushMic = (startMs: number, pcm: Uint8Array) => Promise<unknown>;
 let stream: MediaStream | null = null;
 let context: AudioContext | null = null;
 let sendTimer: ReturnType<typeof setInterval> | null = null;
+let flushPending: (() => void) | null = null;
 
 function isTransmitting() {
     try {
@@ -132,12 +133,15 @@ export async function startMic(pushMic: PushMic) {
     processor.connect(silentSink);
     silentSink.connect(context.destination);
 
+    flushPending = flush;
     sendTimer = setInterval(flush, SEND_INTERVAL_MS);
 }
 
 export function stopMic() {
     if (sendTimer) clearInterval(sendTimer);
     sendTimer = null;
+    flushPending?.();
+    flushPending = null;
     stream?.getTracks().forEach(t => t.stop());
     stream = null;
     context?.close().catch(() => { });
