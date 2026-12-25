@@ -58,7 +58,7 @@ const flagsOf = (state: VoiceStateLike, inChannel: boolean): VoiceFlags => ({
     stream: !!state.selfStream
 });
 
-function blobToDataUrl(blob: Blob) {
+export function blobToDataUrl(blob: Blob) {
     return new Promise<string>((resolve, reject) => {
         const reader = new FileReader();
         reader.onload = () => resolve(reader.result as string);

@@ -105,11 +105,36 @@ function formatDuration(seconds: number) {
 
 const formatClock = (seconds: number) => `${Math.floor(seconds / 60)}:${String(Math.floor(seconds % 60)).padStart(2, "0")}`;
 
+const guildIcons = new Map<string, string | null>();
+
+// Embedded like avatars, so replays keep the server picture. Pushes the config again once it has loaded
+async function loadGuildIcon(guildId: string) {
+    if (guildIcons.has(guildId)) return;
+    guildIcons.set(guildId, null);
+
+    const guild = GuildStore.getGuild(guildId);
+    const url = guild?.icon && IconUtils.getGuildIconURL({ id: guild.id, icon: guild.icon, size: 64, canAnimate: false });
+    if (!url) return;
+
+    try {
+        guildIcons.set(guildId, await blobToDataUrl(await (await fetch(url)).blob()));
+        if (running) pushConfig();
+    } catch { }
+}
+
 function getChannelNames() {
     const channel = voiceChannelId ? ChannelStore.getChannel(voiceChannelId) : null;
-    if (!channel) return { channelId: null, guildName: "", channelName: "Voice" };
+    if (!channel) return { channelId: null, guildId: null, guildName: "", channelName: "Voice", guildIcon: null };
+
     const guild = channel.guild_id ? GuildStore.getGuild(channel.guild_id) : null;
-    return { channelId: channel.id, guildName: guild?.name ?? "", channelName: channel.name || "Call" };
+    if (guild) loadGuildIcon(guild.id);
+    return {
+        channelId: channel.id,
+        guildId: guild?.id ?? null,
+        guildName: guild?.name ?? "",
+        channelName: channel.name || "Call",
+        guildIcon: guild ? guildIcons.get(guild.id) ?? null : null
+    };
 }
 
 function pushConfig() {
