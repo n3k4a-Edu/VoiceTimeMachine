@@ -22,6 +22,8 @@ type PushMic = (startMs: number, pcm: Uint8Array) => Promise<unknown>;
 
 let stream: MediaStream | null = null;
 let context: AudioContext | null = null;
+// Chromium garbage collects audio nodes nothing in JS references, which silently stops onaudioprocess
+let nodes: AudioNode[] = [];
 let sendTimer: ReturnType<typeof setInterval> | null = null;
 let flushPending: (() => void) | null = null;
 
@@ -132,6 +134,7 @@ export async function startMic(pushMic: PushMic) {
     source.connect(processor);
     processor.connect(silentSink);
     silentSink.connect(context.destination);
+    nodes = [source, processor, silentSink];
 
     flushPending = flush;
     sendTimer = setInterval(flush, SEND_INTERVAL_MS);
@@ -142,6 +145,8 @@ export function stopMic() {
     sendTimer = null;
     flushPending?.();
     flushPending = null;
+    nodes.forEach(node => node.disconnect());
+    nodes = [];
     stream?.getTracks().forEach(t => t.stop());
     stream = null;
     context?.close().catch(() => { });
