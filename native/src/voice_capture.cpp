@@ -40,7 +40,7 @@ namespace {
 
 constexpr DWORD kRate = 48'000;
 constexpr WORD kChannels = 2;
-constexpr REFERENCE_TIME kBufferLength = 40 * 10'000;  // 40 ms, in 100 ns units
+constexpr REFERENCE_TIME kBufferLength = 1'000 * 10'000;  // 1 s, in 100 ns units. A busy computer can leave this thread waiting for a while
 constexpr double kMaxClockGapMs = 15;
 constexpr size_t kMaxQueuedSamples = kRate * 60;
 constexpr DWORD kOpenTimeoutMs = 8'000;
