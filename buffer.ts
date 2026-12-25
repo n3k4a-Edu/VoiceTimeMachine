@@ -219,9 +219,9 @@ export type SaveOutput =
     | { ok: true; replayId: string; path: string; seconds: number; }
     | { ok: false; error: string; code?: "empty" | "short" | "silent"; };
 
-export async function saveState(state: BufferState, { config, folder, participants, endMs, fromMs = -Infinity, seconds, recovered, auto }: SaveOptions): Promise<SaveOutput> {
+export async function saveState(state: BufferState, { config, folder, participants, endMs, fromMs: windowStart = -Infinity, seconds, recovered, auto }: SaveOptions): Promise<SaveOutput> {
     const ranges = closeRanges(state.recorded, endMs)
-        .map(r => ({ start: Math.max(r.start, fromMs), end: Math.min(r.end, endMs) }))
+        .map(r => ({ start: Math.max(r.start, windowStart), end: Math.min(r.end, endMs) }))
         .filter(r => r.end > r.start);
     if (!ranges.length) return { ok: false, code: "empty", error: "Nothing has been recorded yet. Join a voice channel first." };
 

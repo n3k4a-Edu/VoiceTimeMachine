@@ -12,12 +12,16 @@ import { existsSync, mkdirSync, writeFileSync } from "fs";
 import { mkdir, readdir, readFile, rm } from "fs/promises";
 import { join } from "path";
 
-import { bufferedMs, Chunk, createBufferState, DATA_FOLDER, lastRecordedEnd, replayPaths, saveState, trimState, WAV_HEADER_SIZE } from "./buffer";
+import { bufferedMs, Chunk, createBufferState, DATA_FOLDER, lastRecordedEnd, recordedMsBetween, replayPaths, saveState, trimState, WAV_HEADER_SIZE } from "./buffer";
 import { clearSpool, deleteRecovery, findRecovery, flushSpool, loadRecovery, spoolChunk, spoolEvents } from "./spool";
 import type { Participant, RecoveryInfo, ReplayConfig, ReplayEvent, ReplayMeta, ReplayStatus, ReplaySummary, Room, SaveResult } from "./types";
 
 const POLL_INTERVAL_MS = 250;
 const SPOOL_INTERVAL_MS = 10_000;
+const AUTO_SAVE_CHECK_MS = 15_000;
+// Leaving voice saves the rest of the call when at least this much is left
+const AUTO_SAVE_MIN_FINAL_MS = 5_000;
+const DAY_MS = 24 * 60 * 60 * 1000;
 
 // Unbroken audio. Silence is the gap between two runs
 interface CaptureRun {
@@ -34,6 +38,12 @@ interface CaptureAddon {
 let addon: CaptureAddon | null = null;
 let pollTimer: ReturnType<typeof setInterval> | null = null;
 let spoolTimer: ReturnType<typeof setInterval> | null = null;
+let autoTimer: ReturnType<typeof setInterval> | null = null;
+// Everything recorded before this was already saved by automatic saving
+let autoSavedUntil = 0;
+let autoSaving: Promise<void> | null = null;
+let lastAutoSaveAt: number | null = null;
+let lastAutoSaveError: string | null = null;
 let capturing = false;
 let captureError: string | null = null;
 // Survives leaving and rejoining voice. Only data older than the buffer length is dropped
@@ -55,7 +65,9 @@ let config: ReplayConfig = {
     guildName: "",
     channelName: "Voice",
     guildIcon: null,
-    selfId: ""
+    selfId: "",
+    autoSaveMinutes: 0,
+    autoDeleteDays: 7
 };
 
 function loadAddon() {
@@ -107,7 +119,66 @@ function closeRecording() {
 function stopTimers() {
     if (pollTimer) clearInterval(pollTimer);
     if (spoolTimer) clearInterval(spoolTimer);
-    pollTimer = spoolTimer = null;
+    if (autoTimer) clearInterval(autoTimer);
+    pollTimer = spoolTimer = autoTimer = null;
+}
+
+const spoolNow = () => flushSpool(live, participants, config, autoSavedUntil);
+
+// Saves everything recorded since the last automatic save once a full part is ready, or whatever is left when `final`
+async function runAutoSave(final: boolean) {
+    try {
+        if (capturing) poll();
+        const end = capturing ? Date.now() : lastRecordedEnd(live);
+        const partMs = Math.min(config.autoSaveMinutes * 60, config.maxSeconds) * 1000;
+        if (recordedMsBetween(live, autoSavedUntil, end) < (final ? AUTO_SAVE_MIN_FINAL_MS : partMs)) return;
+
+        const result = await saveState(live, { config, folder: replayFolder(), participants, endMs: end, fromMs: autoSavedUntil, auto: true });
+        // A failed write is retried at the next check. Silent or empty parts are skipped for good
+        if (!result.ok && !result.code) {
+            lastAutoSaveError = result.error;
+            return;
+        }
+
+        autoSavedUntil = end;
+        lastAutoSaveError = null;
+        if (result.ok) lastAutoSaveAt = Date.now();
+        await cleanupAutoSaves();
+    } catch (e) {
+        lastAutoSaveError = e instanceof Error ? e.message : String(e);
+    }
+}
+
+function autoSave(final: boolean): Promise<void> {
+    if (!config.autoSaveMinutes) return Promise.resolve();
+    if (autoSaving) return autoSaving;
+    // Cleared in .finally, after the assignment. Clearing inside runAutoSave would happen before it when it returns early
+    autoSaving = runAutoSave(final).finally(() => { autoSaving = null; });
+    return autoSaving;
+}
+
+// Only replays saved automatically are deleted. Anything saved by hand is kept forever
+export async function cleanupAutoSaves(_?: IpcMainInvokeEvent) {
+    if (!config.autoDeleteDays) return;
+
+    const folder = replayFolder();
+    const cutoff = Date.now() - config.autoDeleteDays * DAY_MS;
+    let ids: string[];
+    try {
+        ids = await readdir(join(folder, DATA_FOLDER));
+    } catch {
+        return;
+    }
+
+    for (const id of ids) {
+        try {
+            const paths = replayPaths(folder, id);
+            const meta: ReplayMeta = JSON.parse(await readFile(paths.meta, "utf8"));
+            if (!meta.auto || meta.createdAt >= cutoff) continue;
+            await rm(paths.wav, { force: true });
+            await rm(paths.data, { recursive: true, force: true });
+        } catch { }
+    }
 }
 
 function poll() {
@@ -121,7 +192,7 @@ function poll() {
         capturing = false;
         closeRecording();
         stopTimers();
-        flushSpool(live, participants, config);
+        autoSave(true).then(spoolNow);
     }
 
     if (capturing) trimLive();
@@ -143,7 +214,8 @@ export async function start(_: IpcMainInvokeEvent): Promise<{ ok: boolean; fresh
     live.recorded.push({ start: Date.now(), end: null });
     noteRoom();
     pollTimer = setInterval(poll, POLL_INTERVAL_MS);
-    spoolTimer = setInterval(() => flushSpool(live, participants, config), SPOOL_INTERVAL_MS);
+    spoolTimer = setInterval(spoolNow, SPOOL_INTERVAL_MS);
+    autoTimer = setInterval(() => autoSave(false), AUTO_SAVE_CHECK_MS);
     return { ok: true, fresh: true };
 }
 
@@ -158,7 +230,8 @@ export async function stop(_: IpcMainInvokeEvent) {
         storeRuns(addon.drain().runs);
     }
     closeRecording();
-    await flushSpool(live, participants, config);
+    await autoSave(true);
+    await spoolNow();
 }
 
 export function configure(_: IpcMainInvokeEvent, newConfig: Partial<ReplayConfig>) {
@@ -238,7 +311,7 @@ export async function checkRecovery(_: IpcMainInvokeEvent) {
     return recovery?.info ?? null;
 }
 
-export async function saveRecovery(_: IpcMainInvokeEvent) {
+export async function saveRecovery(_: IpcMainInvokeEvent, auto = false) {
     const id = ++saveCounter;
     if (!recovery) return lastSave = { id, ok: false, error: "There is no recovered audio to save." };
 
@@ -250,7 +323,9 @@ export async function saveRecovery(_: IpcMainInvokeEvent) {
             folder: replayFolder(),
             participants: loaded.participants,
             endMs: loaded.endMs,
-            recovered: true
+            fromMs: loaded.autoSavedUntil,
+            recovered: true,
+            auto
         });
         if (result.ok) {
             await deleteRecovery(recovery.dir);
@@ -298,7 +373,8 @@ export async function listReplays(_: IpcMainInvokeEvent): Promise<ReplaySummary[
                 createdAt: meta.createdAt,
                 durationMs: meta.durationMs,
                 participantCount: meta.participants.length,
-                recovered: !!meta.recovered
+                recovered: !!meta.recovered,
+                auto: !!meta.auto
             };
         } catch {
             return null;
@@ -378,7 +454,8 @@ export function getStatus(_: IpcMainInvokeEvent): ReplayStatus {
         maxSeconds: config.maxSeconds,
         lastSave,
         hotkeyError,
-        recovery: recovery?.info ?? null
+        recovery: recovery?.info ?? null,
+        autoSave: { minutes: config.autoSaveMinutes, lastAt: lastAutoSaveAt, lastError: lastAutoSaveError }
     };
 }
 
