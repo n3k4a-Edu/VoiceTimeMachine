@@ -8,7 +8,7 @@ import { Button } from "@components/Button";
 import ErrorBoundary from "@components/ErrorBoundary";
 import { classNameFactory } from "@utils/css";
 import { ModalCloseButton, ModalContent, ModalHeader, ModalRoot, ModalSize, openModal } from "@utils/modal";
-import { showToast, UserStore, useEffect, useMemo, useRef, useState } from "@webpack/common";
+import { showToast, useEffect, useMemo, useRef, UserStore, useState } from "@webpack/common";
 
 import { Native } from "./ipc";
 import { openSendPicker, sendToVoiceChat } from "./send";

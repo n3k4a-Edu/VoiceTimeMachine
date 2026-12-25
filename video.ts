@@ -16,10 +16,11 @@ const SAMPLE_RATE = 48000;
 // The picture only changes when someone talks, joins, leaves or the clock ticks, so only those moments become frames.
 // Snapping them to 100 ms caps the video at 10 fps
 const FRAME_STEP_MS = 100;
-const KEYFRAME_EVERY_MS = 10_000;
-const VIDEO_BITRATE = 500_000;
+const KEYFRAME_EVERY_MS = 15_000;
+const VIDEO_BITRATE = 250_000;
 const MIN_AUDIO_BITRATE = 12_000;
-const MAX_AUDIO_BITRATE = 96_000;
+// Mono speech gains nothing audible above this, and lighter files upload faster
+const MAX_AUDIO_BITRATE = 64_000;
 // WebM container overhead and rounding, kept out of the upload budget
 const OVERHEAD = 0.03;
 const GAIN_BLOCK = 480;
@@ -154,7 +155,7 @@ function buildFeed(lanes: Lane[], rooms: Room[], names: Map<string, string>) {
 }
 
 export async function exportVideo(options: ExportOptions): Promise<ExportResult> {
-    const { meta, mix, you, lanes, startMs, endMs, volumes, otherSounds, budgetBytes, onProgress, signal } = options;
+    const { meta, lanes, startMs, endMs, budgetBytes, onProgress, signal } = options;
     const durationMs = endMs - startMs;
     const rooms: Room[] = meta.rooms?.length ? meta.rooms : [{ t: 0, channelId: "", guildName: meta.guildName, channelName: meta.channelName }];
     const gaps = meta.gaps ?? [];
@@ -240,7 +241,7 @@ export async function exportVideo(options: ExportOptions): Promise<ExportResult>
         shown.forEach((lane, i) => {
             const x = area.x + (i % columns) * (tileW + gap);
             const y = top + Math.floor(i / columns) * (tileH + gap);
-            const id = lane.participant.id;
+            const { id } = lane.participant;
             const talking = isInside(lane.speaking, t);
             const name = (names.get(id) ?? lane.participant.name) + (lane.isSelf ? " (you)" : "");
 
@@ -432,7 +433,7 @@ export async function exportVideo(options: ExportOptions): Promise<ExportResult>
     const audioEncoder = new AudioEncoder({
         output: (chunk, metadata) => {
             const description = metadata?.decoderConfig?.description;
-            if (description && !opusHead) opusHead = new Uint8Array(description instanceof ArrayBuffer ? description : description.buffer.slice(description.byteOffset, description.byteOffset + description.byteLength));
+            if (description && !opusHead) opusHead = toBytes(description);
             const data = new Uint8Array(chunk.byteLength);
             chunk.copyTo(data);
             frames.push({ track: "audio", timestampMs: chunk.timestamp / 1000, key: true, data });
@@ -462,6 +463,12 @@ export async function exportVideo(options: ExportOptions): Promise<ExportResult>
 
     onProgress("Done", 1);
     return { blob, durationMs, audioBitrate };
+}
+
+function toBytes(source: AllowSharedBufferSource) {
+    return ArrayBuffer.isView(source)
+        ? new Uint8Array(source.buffer.slice(source.byteOffset, source.byteOffset + source.byteLength))
+        : new Uint8Array(source.slice(0));
 }
 
 // libopus pre-skip, used when the encoder does not report its own header

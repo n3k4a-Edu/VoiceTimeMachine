@@ -9,7 +9,7 @@ import { classNameFactory } from "@utils/css";
 import { closeAllModals, ModalCloseButton, ModalContent, ModalHeader, ModalRoot, ModalSize, openModal } from "@utils/modal";
 import type { Channel } from "@vencord/discord-types";
 import { DraftType } from "@vencord/discord-types/enums";
-import { ChannelRouter, ChannelStore, GuildChannelStore, GuildStore, IconUtils, PermissionsBits, PermissionStore, SelectedChannelStore, UploadHandler, UserStore, useMemo, useState } from "@webpack/common";
+import { ChannelRouter, ChannelStore, GuildChannelStore, GuildStore, IconUtils, PermissionsBits, PermissionStore, SelectedChannelStore, UploadHandler, useMemo, UserStore, useState } from "@webpack/common";
 
 const cl = classNameFactory("vc-vr-");
 const MAX_SEARCH_RESULTS = 40;
@@ -88,9 +88,9 @@ function SendPicker({ modalProps, file, voiceChannelIds }: { modalProps: any; fi
         const matches = (t: Target) => t.name.toLowerCase().includes(needle) || t.detail.toLowerCase().includes(needle);
         const found = ChannelStore.getSortedPrivateChannels().filter(canSend).map(c => describe(c)).filter(matches);
 
-        for (const guild of Object.values(GuildStore.getGuilds())) {
+        for (const guildId of Object.keys(GuildStore.getGuilds())) {
             if (found.length >= MAX_SEARCH_RESULTS) break;
-            const channels = GuildChannelStore.getChannels(guild.id);
+            const channels = GuildChannelStore.getChannels(guildId);
             for (const { channel } of [...(channels?.SELECTABLE ?? []), ...(channels?.VOCAL ?? [])] as { channel: Channel; }[]) {
                 if (!channel || !canSend(channel)) continue;
                 const target = describe(channel);
