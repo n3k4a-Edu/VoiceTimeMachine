@@ -15,7 +15,7 @@ import { findComponentByCodeLazy } from "@webpack";
 import { ChannelStore, ContextMenuApi, GuildStore, IconUtils, Menu, SelectedChannelStore, showToast, useEffect, UserStore, useState } from "@webpack/common";
 import type { MouseEvent } from "react";
 
-import { blobToDataUrl, onSpeaking, onVoiceStateUpdates, setEventChannel, startEvents, stopEvents } from "./events";
+import { blobToDataUrl, onSoundboard, onSpeaking, onStreamWatch, onVoiceStateUpdates, setEventChannel, SoundboardEffect, startEvents, stopEvents } from "./events";
 import { ClockIcon, FileIcon, FolderIcon, ReplayIcon, SaveIcon, SettingsIcon, TrashIcon } from "./icons";
 import { Native } from "./ipc";
 import { startMic, stopMic } from "./mic";
@@ -463,6 +463,18 @@ const plugin = definePlugin({
         },
         SPEAKING({ userId, speakingFlags, context }: { userId: string; speakingFlags: number; context: string; }) {
             onSpeaking(userId, speakingFlags, context);
+        },
+        STREAM_WATCH({ streamKey }: { streamKey?: string; }) {
+            onStreamWatch(streamKey, true);
+        },
+        STREAM_CLOSE({ streamKey }: { streamKey?: string; }) {
+            onStreamWatch(streamKey, false);
+        },
+        STREAM_DELETE({ streamKey }: { streamKey?: string; }) {
+            onStreamWatch(streamKey, false);
+        },
+        VOICE_CHANNEL_EFFECT_SEND(effect: SoundboardEffect) {
+            onSoundboard(effect);
         }
     },
 
