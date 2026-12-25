@@ -7,15 +7,16 @@
 import { Button } from "@components/Button";
 import ErrorBoundary from "@components/ErrorBoundary";
 import { classNameFactory } from "@utils/css";
+import { copyWithToast, openUserProfile } from "@utils/discord";
 import { ModalCloseButton, ModalContent, ModalHeader, ModalRoot, ModalSize, openModal } from "@utils/modal";
 import { findByPropsLazy } from "@webpack";
-import { ChannelStore, PermissionsBits, PermissionStore, SelectedChannelStore, useCallback, useEffect, useMemo, useRef, useState, useStateFromStores } from "@webpack/common";
-import type { KeyboardEvent, PointerEvent } from "react";
+import { ChannelStore, ContextMenuApi, GuildMemberStore, Menu, PermissionsBits, PermissionStore, SelectedChannelStore, showToast, useCallback, useEffect, useMemo, useRef, UserStore, UserUtils, useState, useStateFromStores } from "@webpack/common";
+import type { KeyboardEvent, MouseEvent, PointerEvent } from "react";
 
 import { DeafenIcon, FolderIcon, JoinIcon, LeaveIcon, MicOffIcon, PauseIcon, PlayIcon, TrashIcon, VoiceChannelIcon, VolumeIcon, VolumeOffIcon } from "./icons";
 import { Native } from "./ipc";
 import { buildLanes, formatDate, formatTime, intersect, isInside, Lane, mergeSegments, padSegments, pickTickStep, Segment, subtract } from "./timeline";
-import type { ReplayMeta, ReplaySummary, Room } from "./types";
+import type { Participant, ReplayMeta, ReplaySummary, Room } from "./types";
 
 const cl = classNameFactory("vc-vr-");
 const SAMPLE_RATE = 48000;
@@ -289,10 +290,11 @@ function openProfile(userId: string) {
     openUserProfile(userId).catch(() => showToast({ text: "Discord could not open this profile", variant: "critical" }));
 }
 
-function openPersonMenu(e: MouseEvent, userId: string, identity: LiveIdentity) {
+function openPersonMenu(e: MouseEvent, userId: string, identity: LiveIdentity, onShowPerson: (userId: string) => void) {
     ContextMenuApi.openContextMenu(e, () => (
         <Menu.Menu navId="vc-vr-person" onClose={ContextMenuApi.closeContextMenu} aria-label={identity.name}>
             <Menu.MenuItem id="vc-vr-person-profile" label="Open Profile" action={() => openProfile(userId)} />
+            <Menu.MenuItem id="vc-vr-person-replays" label="Show All Replays With This Person" action={() => onShowPerson(userId)} />
             <Menu.MenuGroup>
                 <Menu.MenuItem id="vc-vr-person-username" label={`Copy Username (@${identity.username})`} action={() => copyWithToast(identity.username, "Username copied")} />
                 <Menu.MenuItem id="vc-vr-person-id" label="Copy User ID" action={() => copyWithToast(userId, "User ID copied")} />
@@ -355,9 +357,10 @@ interface LaneRowProps {
     onVolume(value: number): void;
     onSolo(id: string): void;
     onSeekMs(ms: number): void;
+    onShowPerson(userId: string): void;
 }
 
-function LaneRow({ lane, guildId, ms, durationMs, solo, canSolo, overlaps, blanked, markers, volume, volumeDisabled, onVolume, onSolo, onSeekMs }: LaneRowProps) {
+function LaneRow({ lane, guildId, ms, durationMs, solo, canSolo, overlaps, blanked, markers, volume, volumeDisabled, onVolume, onSolo, onSeekMs, onShowPerson }: LaneRowProps) {
     const { participant } = lane;
     const identity = useLiveIdentity(participant, guildId);
     const talking = isInside(lane.speaking, ms);
@@ -376,7 +379,7 @@ function LaneRow({ lane, guildId, ms, durationMs, solo, canSolo, overlaps, blank
 
     return (
         <div className={cl("lane", talking && "lane-talking", !present && "lane-absent", isSolo && "lane-solo")}>
-            <div className={cl("lane-info")} onContextMenu={e => openPersonMenu(e, participant.id, identity)}>
+            <div className={cl("lane-info")} onContextMenu={e => openPersonMenu(e, participant.id, identity, onShowPerson)}>
                 <button className={cl("lane-profile")} onClick={() => openProfile(participant.id)} title={`Open ${identity.name}'s profile`} aria-label={`Open ${identity.name}'s profile`}>
                     <Avatar src={identity.avatar} name={identity.name} talking={talking} />
                 </button>
@@ -489,7 +492,7 @@ function SeekBar({ engine, ms, durationMs }: { engine: Engine; ms: number; durat
     );
 }
 
-function Player({ data, onDeleted }: { data: LoadedReplay; onDeleted(): void; }) {
+function Player({ data, onDeleted, onShowPerson }: { data: LoadedReplay; onDeleted(): void; onShowPerson(userId: string): void; }) {
     const { meta } = data;
     const { durationMs } = meta;
     const lanes = useMemo(() => buildLanes(meta), [meta]);
@@ -506,6 +509,8 @@ function Player({ data, onDeleted }: { data: LoadedReplay; onDeleted(): void; })
 
     const ms = tenths * 100;
     const blanked = useMemo(() => meta.blanked ?? [], [meta]);
+    // Nicknames come from the first server of the replay
+    const nicknameGuildId = meta.rooms?.find(r => r.guildId)?.guildId ?? null;
     const rooms = useMemo<Room[]>(
         () => meta.rooms?.length ? meta.rooms : [{ t: 0, channelId: "", guildName: meta.guildName, channelName: meta.channelName }],
         [meta]
@@ -721,6 +726,8 @@ function Player({ data, onDeleted }: { data: LoadedReplay; onDeleted(): void; })
                             <LaneRow
                                 key={lane.participant.id}
                                 lane={lane}
+                                guildId={nicknameGuildId}
+                                onShowPerson={onShowPerson}
                                 ms={ms}
                                 durationMs={durationMs}
                                 solo={solo}
@@ -753,7 +760,7 @@ function Player({ data, onDeleted }: { data: LoadedReplay; onDeleted(): void; })
     );
 }
 
-function ReplayLoader({ id, onDeleted }: { id: string; onDeleted(): void; }) {
+function ReplayLoader({ id, onDeleted, onShowPerson }: { id: string; onDeleted(): void; onShowPerson(userId: string): void; }) {
     const [data, setData] = useState<LoadedReplay | null>(null);
     const [error, setError] = useState<string | null>(null);
 
@@ -767,7 +774,7 @@ function ReplayLoader({ id, onDeleted }: { id: string; onDeleted(): void; }) {
 
     if (error) return <div className={cl("empty")}>This replay could not be opened: {error}</div>;
     if (!data) return <div className={cl("empty")}>Loading replay…</div>;
-    return <Player data={data} onDeleted={onDeleted} />;
+    return <Player data={data} onDeleted={onDeleted} onShowPerson={onShowPerson} />;
 }
 
 function ReplayList({ replays, selected, onSelect }: { replays: ReplaySummary[] | null; selected: string | null; onSelect(id: string): void; }) {
@@ -834,6 +841,94 @@ function ServerFilter({ servers, total, filter, onFilter }: { servers: ServerEnt
     );
 }
 
+type PersonSummary = ReplaySummary["people"][number];
+
+// Matches the name saved with the replay and the name the account has today, so renamed people are still found
+function personMatches(person: PersonSummary, needle: string) {
+    if (/^\d+$/.test(needle)) return person.id.startsWith(needle);
+    const user = UserStore.getUser(person.id);
+    return [person.name, person.username, user?.username, user?.globalName].some(n => n?.toLowerCase().includes(needle));
+}
+
+function PersonBadge({ person }: { person: PersonSummary; }) {
+    const identity = useLiveIdentity({ ...person, avatar: null }, null);
+    return (
+        <span className={cl("person")}>
+            <Avatar src={identity.avatar} name={identity.name} talking={false} />
+            <span className={cl("person-names")}>
+                <span className={cl("person-name")}>{identity.name}</span>
+                <span className={cl("person-username")}>@{identity.username}</span>
+            </span>
+        </span>
+    );
+}
+
+function PersonSearch({ replays, query, person, onQuery, onPerson }: {
+    replays: ReplaySummary[];
+    query: string;
+    person: string | null;
+    onQuery(query: string): void;
+    onPerson(userId: string | null): void;
+}) {
+    const needle = query.trim().toLowerCase().replace(/^@/, "");
+
+    const suggestions = useMemo(() => {
+        if (!needle) return [];
+        const found = new Map<string, PersonSummary & { count: number; }>();
+        for (const replay of replays) {
+            for (const p of replay.people) {
+                if (!personMatches(p, needle)) continue;
+                const entry = found.get(p.id) ?? { ...p, count: 0 };
+                entry.count++;
+                found.set(p.id, entry);
+            }
+        }
+        return [...found.values()].sort((a, b) => b.count - a.count).slice(0, 6);
+    }, [replays, needle]);
+
+    if (person) {
+        const pinned = replays.flatMap(r => r.people).find(p => p.id === person) ?? { id: person, name: person, username: person };
+        return (
+            <div className={cl("person-pinned")}>
+                <PersonBadge person={pinned} />
+                <button className={cl("person-clear")} aria-label="Show replays of everyone" title="Show replays of everyone" onClick={() => onPerson(null)}>×</button>
+            </div>
+        );
+    }
+
+    return (
+        <div className={cl("search")}>
+            <input
+                className={cl("search-input")}
+                type="search"
+                placeholder="Find a person by name or ID"
+                aria-label="Find a person by name, username or user ID"
+                value={query}
+                onChange={e => onQuery(e.target.value)}
+                onKeyDown={e => {
+                    if (e.key === "Escape" && query) {
+                        e.stopPropagation();
+                        onQuery("");
+                    } else if (e.key === "Enter" && suggestions[0]) {
+                        onPerson(suggestions[0].id);
+                    }
+                }}
+            />
+            {needle && (
+                <div className={cl("suggestions")} role="listbox" aria-label="People">
+                    {suggestions.map(p => (
+                        <button key={p.id} role="option" aria-selected={false} className={cl("suggestion")} onClick={() => onPerson(p.id)} title={`Show the ${p.count} replays with this person`}>
+                            <PersonBadge person={p} />
+                            <span className={cl("suggestion-count")}>{p.count}</span>
+                        </button>
+                    ))}
+                    {!suggestions.length && <div className={cl("suggestion-empty")}>No one by that name or ID</div>}
+                </div>
+            )}
+        </div>
+    );
+}
+
 // Kept across openings of the viewer
 let lastServerFilter: string | null = null;
 
@@ -841,6 +936,8 @@ function ReplayViewer({ modalProps, initialId }: { modalProps: any; initialId?: 
     const [replays, setReplays] = useState<ReplaySummary[] | null>(null);
     const [selected, setSelected] = useState<string | null>(initialId ?? null);
     const [filter, setFilter] = useState<string | null>(initialId ? null : lastServerFilter);
+    const [query, setQuery] = useState("");
+    const [person, setPerson] = useState<string | null>(null);
 
     const reload = useCallback(async () => {
         setReplays(await Native.listReplays());
@@ -863,9 +960,14 @@ function ReplayViewer({ modalProps, initialId }: { modalProps: any; initialId?: 
 
     // A filter for a server whose replays were all deleted falls back to everything
     const activeFilter = filter != null && servers.some(s => s.key === filter) ? filter : null;
+    const needle = query.trim().toLowerCase().replace(/^@/, "");
+    // Server and person filters combine. While typing, replays with anyone matching the search stay visible
     const visible = useMemo(
-        () => replays?.filter(r => activeFilter == null || r.guilds.some(g => g.key === activeFilter)) ?? null,
-        [replays, activeFilter]
+        () => replays?.filter(r =>
+            (activeFilter == null || r.guilds.some(g => g.key === activeFilter))
+            && (person ? r.people.some(p => p.id === person) : !needle || r.people.some(p => personMatches(p, needle)))
+        ) ?? null,
+        [replays, activeFilter, person, needle]
     );
     const activeServer = servers.find(s => s.key === activeFilter);
 
@@ -873,6 +975,11 @@ function ReplayViewer({ modalProps, initialId }: { modalProps: any; initialId?: 
         if (!visible) return;
         setSelected(current => current && visible.some(r => r.id === current) ? current : visible[0]?.id ?? null);
     }, [visible]);
+
+    const showPerson = (userId: string | null) => {
+        setPerson(userId);
+        setQuery("");
+    };
 
     const chooseFilter = (key: string | null) => {
         lastServerFilter = key;
@@ -893,6 +1000,7 @@ function ReplayViewer({ modalProps, initialId }: { modalProps: any; initialId?: 
                 ) : (
                     <div className={cl("layout")}>
                         <div className={cl("sidebar")}>
+                            <PersonSearch replays={replays ?? []} query={query} person={person} onQuery={setQuery} onPerson={showPerson} />
                             {servers.length > 1 && <ServerFilter servers={servers} total={replays?.length ?? 0} filter={activeFilter} onFilter={chooseFilter} />}
                             <div className={cl("sidebar-title")}>
                                 {activeServer ? activeServer.name : "All servers"}
@@ -901,7 +1009,7 @@ function ReplayViewer({ modalProps, initialId }: { modalProps: any; initialId?: 
                             <ReplayList replays={visible} selected={selected} onSelect={setSelected} />
                         </div>
                         {selected
-                            ? <ReplayLoader key={selected} id={selected} onDeleted={reload} />
+                            ? <ReplayLoader key={selected} id={selected} onDeleted={reload} onShowPerson={showPerson} />
                             : <div className={cl("empty")}>Loading…</div>}
                     </div>
                 )}
