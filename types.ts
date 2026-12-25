@@ -25,9 +25,29 @@ export interface ChatAttachment {
     preview: string | null;
 }
 
-// A GIF, image link or sticker, with a small copy of its picture when it has one
+// A GIF, image link or sticker, with a small copy of its picture when it has one.
+// Animated stickers also keep the animation: the file itself, or Lottie's JSON for Discord's drawn stickers
 export interface ChatVisual {
     label: string;
+    preview: string | null;
+    animated?: string | null;
+    lottie?: string | null;
+}
+
+// A custom emoji used in a message; the text keeps Discord's <:name:id> token where it sits
+export interface ChatEmoji {
+    id: string;
+    name: string;
+    animated: boolean;
+    image: string | null;
+}
+
+// A video or audio file you played inside Discord. Its sound comes out of Discord, so it is in the recording
+export interface MediaInfo {
+    name: string;
+    kind: "video" | "audio";
+    channelName: string | null;
+    authorId: string | null;
     preview: string | null;
 }
 
@@ -41,14 +61,16 @@ export type ReplayEvent =
     | { t: number; type: "soundboard"; userId: string; soundId: string; name: string; emoji: string | null; emojiId: string | null; volume: number; }
     | ({ t: number; type: "voice"; userId: string; } & VoiceFlags)
     // Text chat of the voice channel. Mentions are stored already turned into names
-    | { t: number; type: "message"; userId: string; messageId: string; content: string; attachments: ChatAttachment[]; stickers: ChatVisual[]; embeds: ChatVisual[]; replyTo: { userId: string; content: string; } | null; }
-    | { t: number; type: "message-edit"; userId: string; messageId: string; content: string; }
+    | { t: number; type: "message"; userId: string; messageId: string; content: string; attachments: ChatAttachment[]; stickers: ChatVisual[]; embeds: ChatVisual[]; emojis: ChatEmoji[]; replyTo: { userId: string; content: string; } | null; }
+    | { t: number; type: "message-edit"; userId: string; messageId: string; content: string; emojis: ChatEmoji[]; }
     // Link previews and GIFs usually load a moment after the message itself
     | { t: number; type: "message-embeds"; userId: string; messageId: string; embeds: ChatVisual[]; }
     // Carries the text as it was, since the message itself may be from before the replay
     | { t: number; type: "message-delete"; userId: string; messageId: string; content: string; }
     | { t: number; type: "typing"; userId: string; on: boolean; }
-    | { t: number; type: "reaction"; userId: string; messageId: string; emoji: string; emojiId: string | null; added: boolean; };
+    | { t: number; type: "reaction"; userId: string; messageId: string; emoji: string; emojiId: string | null; animated?: boolean; added: boolean; }
+    // playId tells apart several plays; info comes with the start of each one
+    | { t: number; type: "media"; userId: string; playId: string; on: boolean; info?: MediaInfo; };
 
 export interface Participant {
     id: string;
