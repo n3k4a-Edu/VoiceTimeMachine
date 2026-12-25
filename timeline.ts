@@ -33,14 +33,16 @@ export interface Lane {
     // Audio from their screen share playing, and when you watched it (only then is it in the recording)
     screenAudio: Segment[];
     watched: Segment[];
+    // Stage listeners: in the room but not on stage
+    audience: Segment[];
     soundboard: SoundboardPlay[];
     joins: number[];
     leaves: number[];
     talkMs: number;
 }
 
-type SegmentKey = "speaking" | "muted" | "deafened" | "present" | "streaming" | "camera" | "screenAudio" | "watched";
-const SEGMENT_KEYS: SegmentKey[] = ["speaking", "muted", "deafened", "present", "streaming", "camera", "screenAudio", "watched"];
+type SegmentKey = "speaking" | "muted" | "deafened" | "present" | "streaming" | "camera" | "screenAudio" | "watched" | "audience";
+const SEGMENT_KEYS: SegmentKey[] = ["speaking", "muted", "deafened", "present", "streaming", "camera", "screenAudio", "watched", "audience"];
 
 // Short pauses inside a sentence would otherwise split one turn into many tiny bars
 const MERGE_GAP_MS = 350;
@@ -119,7 +121,7 @@ export function buildLanes(meta: ReplayMeta): Lane[] {
             lane = {
                 participant: participants.get(userId) ?? { id: userId, name: "Unknown user", username: userId, avatar: null },
                 isSelf: userId === meta.selfId,
-                speaking: [], muted: [], deafened: [], present: [], streaming: [], camera: [], screenAudio: [], watched: [], soundboard: [],
+                speaking: [], muted: [], deafened: [], present: [], streaming: [], camera: [], screenAudio: [], watched: [], audience: [], soundboard: [],
                 joins: [], leaves: [], talkMs: 0
             };
             lanes.set(userId, lane);
@@ -167,6 +169,7 @@ export function buildLanes(meta: ReplayMeta): Lane[] {
         toggle(lane, "deafened", event.inChannel && (event.deaf || event.selfDeaf), event.t);
         toggle(lane, "streaming", event.inChannel && event.stream, event.t);
         toggle(lane, "camera", event.inChannel && event.video, event.t);
+        toggle(lane, "audience", event.inChannel && !!event.suppress, event.t);
         if (!event.inChannel) toggle(lane, "speaking", false, event.t);
     }
 
@@ -179,7 +182,7 @@ export function buildLanes(meta: ReplayMeta): Lane[] {
         }
         lane.speaking = mergeSegments(lane.speaking);
         lane.screenAudio = mergeSegments(lane.screenAudio);
-        lane.talkMs = lane.speaking.reduce((sum, s) => sum + s.end - s.start, 0);
+        lane.talkMs = totalMs(lane.speaking);
     }
 
     return [...lanes.values()].sort((a, b) => b.talkMs - a.talkMs || a.participant.name.localeCompare(b.participant.name));
@@ -188,4 +191,11 @@ export function buildLanes(meta: ReplayMeta): Lane[] {
 export function pickTickStep(durationMs: number) {
     const steps = [5, 10, 15, 30, 60, 120, 300, 600].map(s => s * 1000);
     return steps.find(step => durationMs / step <= 8) ?? 600000;
+}
+
+const totalMs = (segments: Segment[]) => segments.reduce((sum, s) => sum + s.end - s.start, 0);
+
+// Stage listeners who never went on stage, talked or played a sound
+export function isListenerOnly(lane: Lane) {
+    return !lane.isSelf && lane.audience.length > 0 && !lane.speaking.length && !lane.soundboard.length && totalMs(lane.audience) >= totalMs(lane.present);
 }
