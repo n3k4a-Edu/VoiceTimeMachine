@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
-import type { ChatAttachment, ChatVisual, Participant, ReplayMeta } from "./types";
+import type { ChatAttachment, ChatEmoji, ChatVisual, MediaInfo, Participant, ReplayMeta } from "./types";
 
 export interface Segment {
     start: number;
@@ -37,6 +37,8 @@ export interface Lane {
     audience: Segment[];
     // Typing in the voice channel's chat
     typing: Segment[];
+    // Videos and audio files this person (you) played inside Discord
+    media: MediaPlay[];
     soundboard: SoundboardPlay[];
     joins: number[];
     leaves: number[];
@@ -62,6 +64,11 @@ export function formatDate(timestamp: number) {
 export const screenKey = (userId: string) => `screen:${userId}`;
 // Volume key shared by every soundboard sound
 export const SOUNDBOARD_KEY = "soundboard";
+export const MEDIA_KEY = "media";
+
+export interface MediaPlay extends Segment, MediaInfo { }
+
+export const mediaSegments = (lanes: Lane[]) => mergeSegments(lanes.flatMap(l => l.media.map(({ start, end }) => ({ start, end }))), 0);
 
 // When a soundboard sound is audible, using its length once known
 export function soundboardSegments(lanes: Lane[], durations: Record<string, number>, fallbackMs: number) {
@@ -116,6 +123,8 @@ export function buildLanes(meta: ReplayMeta): Lane[] {
     const lanes = new Map<string, Lane>();
     const open = new Map<string, Partial<Record<SegmentKey, number>>>();
     const participants = new Map(meta.participants.map(p => [p.id, p]));
+    // Plays still going when the replay ends run to its end
+    const openMedia = new Map<string, MediaPlay>();
 
     const getLane = (userId: string) => {
         let lane = lanes.get(userId);
@@ -123,7 +132,7 @@ export function buildLanes(meta: ReplayMeta): Lane[] {
             lane = {
                 participant: participants.get(userId) ?? { id: userId, name: "Unknown user", username: userId, avatar: null },
                 isSelf: userId === meta.selfId,
-                speaking: [], muted: [], deafened: [], present: [], streaming: [], camera: [], screenAudio: [], watched: [], audience: [], typing: [], soundboard: [],
+                speaking: [], muted: [], deafened: [], present: [], streaming: [], camera: [], screenAudio: [], watched: [], audience: [], typing: [], media: [], soundboard: [],
                 joins: [], leaves: [], talkMs: 0
             };
             lanes.set(userId, lane);
@@ -163,6 +172,18 @@ export function buildLanes(meta: ReplayMeta): Lane[] {
         }
         if (event.type === "typing") {
             toggle(lane, "typing", event.on, event.t);
+            continue;
+        }
+        if (event.type === "media") {
+            const play = openMedia.get(event.playId);
+            if (event.on && !play && event.info) {
+                const opened = { ...event.info, start: event.t, end: meta.durationMs };
+                openMedia.set(event.playId, opened);
+                lane.media.push(opened);
+            } else if (!event.on && play) {
+                play.end = event.t;
+                openMedia.delete(event.playId);
+            }
             continue;
         }
         // Messages, edits and reactions are shown from buildChat
@@ -213,6 +234,7 @@ export interface ChatReaction {
     userId: string;
     emoji: string;
     emojiId: string | null;
+    animated?: boolean;
     added: boolean;
 }
 
@@ -224,6 +246,7 @@ export interface ChatMessage {
     attachments: ChatAttachment[];
     stickers: ChatVisual[];
     embeds: ChatVisual[];
+    emojis: ChatEmoji[];
     replyTo: { userId: string; content: string; } | null;
     // False for a message sent before the replay starts, known only from an edit, delete or reaction in it
     sentInReplay: boolean;
@@ -238,7 +261,7 @@ export function buildChat(meta: ReplayMeta): ChatMessage[] {
     const find = (messageId: string, userId: string, t: number, content = "") => {
         let message = messages.get(messageId);
         if (!message) {
-            message = { id: messageId, t, userId, content, attachments: [], stickers: [], embeds: [], replyTo: null, sentInReplay: false, edits: [], deletedAt: null, reactions: [] };
+            message = { id: messageId, t, userId, content, attachments: [], stickers: [], embeds: [], emojis: [], replyTo: null, sentInReplay: false, edits: [], deletedAt: null, reactions: [] };
             messages.set(messageId, message);
         }
         return message;
@@ -246,17 +269,19 @@ export function buildChat(meta: ReplayMeta): ChatMessage[] {
 
     for (const event of [...meta.events].sort((a, b) => a.t - b.t)) {
         if (event.type === "message") {
-            const { messageId, t, userId, content, attachments, stickers, embeds, replyTo } = event;
-            messages.set(messageId, { id: messageId, t, userId, content, attachments, stickers, embeds, replyTo, sentInReplay: true, edits: [], deletedAt: null, reactions: [] });
+            const { messageId, t, userId, content, attachments, stickers, embeds, emojis, replyTo } = event;
+            messages.set(messageId, { id: messageId, t, userId, content, attachments, stickers, embeds, emojis: emojis ?? [], replyTo, sentInReplay: true, edits: [], deletedAt: null, reactions: [] });
         } else if (event.type === "message-embeds") {
             find(event.messageId, event.userId, event.t).embeds = event.embeds;
         } else if (event.type === "message-edit") {
-            find(event.messageId, event.userId, event.t).edits.push({ t: event.t, content: event.content });
+            const message = find(event.messageId, event.userId, event.t);
+            message.edits.push({ t: event.t, content: event.content });
+            for (const emoji of event.emojis ?? []) if (!message.emojis.some(e => e.id === emoji.id)) message.emojis.push(emoji);
         } else if (event.type === "message-delete") {
             find(event.messageId, event.userId, event.t, event.content).deletedAt = event.t;
         } else if (event.type === "reaction") {
-            const { t, userId, emoji, emojiId, added } = event;
-            find(event.messageId, "", t).reactions.push({ t, userId, emoji, emojiId, added });
+            const { t, userId, emoji, emojiId, animated, added } = event;
+            find(event.messageId, "", t).reactions.push({ t, userId, emoji, emojiId, animated, added });
         }
     }
     return [...messages.values()].sort((a, b) => a.t - b.t);
@@ -270,14 +295,26 @@ export function contentAt(message: ChatMessage, t: number) {
 
 // Reactions standing at a moment of playback, with who left each
 export function reactionsAt(message: ChatMessage, t: number) {
-    const standing = new Map<string, { emoji: string; emojiId: string | null; users: Set<string>; }>();
+    const standing = new Map<string, { emoji: string; emojiId: string | null; animated: boolean; users: Set<string>; }>();
     for (const r of message.reactions) {
         if (r.t > t) break;
         const key = r.emojiId ?? r.emoji;
-        const entry = standing.get(key) ?? { emoji: r.emoji, emojiId: r.emojiId, users: new Set<string>() };
+        const entry = standing.get(key) ?? { emoji: r.emoji, emojiId: r.emojiId, animated: !!r.animated, users: new Set<string>() };
         if (r.added) entry.users.add(r.userId);
         else entry.users.delete(r.userId);
         standing.set(key, entry);
     }
     return [...standing.values()].filter(r => r.users.size);
+}
+
+export const EMOJI_TOKEN = /<(a?):(\w+):(\d+)>/g;
+
+// For places that only take plain text, like tooltips
+export const plainText = (text: string) => text.replace(EMOJI_TOKEN, ":$2:");
+
+// Discord shows a message of only emoji (up to 27 of them) with big emoji
+export function onlyEmoji(text: string) {
+    const rest = text.replace(EMOJI_TOKEN, "").replace(/\p{Extended_Pictographic}|\u200d|\ufe0f|\p{Emoji_Modifier}|\s/gu, "");
+    const count = (text.match(EMOJI_TOKEN)?.length ?? 0) + (text.replace(EMOJI_TOKEN, "").match(/\p{Extended_Pictographic}/gu)?.length ?? 0);
+    return !rest && count > 0 && count <= 27;
 }
