@@ -126,7 +126,9 @@ Nobody has tried it in a real call on Phoenix yet, only with a simulated Discord
 
 ### Updates
 
-The plugin is under active development. When a new version is out, it tells you, and the button's menu shows **Update**. If you used `git clone`, one click installs it. Otherwise, it opens the download page. You can turn the check off in the settings.
+The plugin is under active development. When a new version is out, it tells you, and the button's menu shows **Update**. If you used `git clone`, one click installs it. Otherwise, it opens the download page. It looks when Discord starts, every few hours, and when you open the menu. You can turn the check off in the settings.
+
+<img src="docs/images/update.png" alt="The menu with Update at the top" width="203">
 
 ## Use it
 
