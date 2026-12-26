@@ -61,7 +61,7 @@
 
 ## التثبيت
 
-محتاج ويندوز 10 (إصدار 2004 أو أحدث) أو ويندوز 11 نسخة 64-bit، وديسكورد بتاع الكمبيوتر (مش المتصفح ولا Phoenix)، وVencord مع بلوقنات خاصة.
+محتاج ويندوز 10 (إصدار 2004 أو أحدث) أو ويندوز 11 نسخة 64-bit، وديسكورد بتاع الكمبيوتر (مش المتصفح)، وشغال كمان على Discord PTB وCanary، وVencord مع بلوقنات خاصة. لو على Phoenix، شوف [الجزء بتاعه](#discord-phoenix-تجريبي).
 
 > **خد بالك:** تعديل ديسكورد مخالف لشروط الاستخدام بتاعته. استعمله على مسؤوليتك.
 
@@ -70,7 +70,7 @@
 من غير أوامر. [N3kCord](https://github.com/n3k4a-Edu/N3kCord) بيثبت Vencord الرسمي مع بلوقناتك.
 
 1. نزل `VoiceTimeMachine.zip` من [آخر إصدار](https://github.com/n3k4a-Edu/VoiceTimeMachine/releases/latest) وفك الضغط.
-2. في N3kCord اختار **Install custom plugins**، واختار الفولدر.
+2. في N3kCord اختار **Install custom plugins**، واختار الفولدر. لو بتستعمل PTB أو Canary، اختاره من القايمة الأول.
 3. شغل **VoiceTimeMachine**، وثبت، وافتح ديسكورد.
 
 ### لو عندك Vencord من المصدر
@@ -87,6 +87,29 @@ pnpm build
 <div dir="rtl">
 
 اقفل ديسكورد وافتحه، وشغل **VoiceTimeMachine** من Settings > Vencord > Plugins. لازم اسم الفولدر يخلص بـ `.desktop`.
+
+### Discord Phoenix (تجريبي)
+
+Vencord مش بيشتغل على Phoenix، بس [N3kCord](https://github.com/n3k4a-Edu/N3kCord) من إصدار 1.15.23-n3k.3 عنده محرك ليه، ونفس الفولدر فيه نسخة من البلوقن للمحرك ده:
+
+1. ضيف الفولدر من **Install custom plugins** زي ما فوق.
+2. من صفحة **Phoenix** في N3kCord شغل **VoiceTimeMachine**.
+3. افتح Phoenix من N3kCord.
+
+اكتب الأوامر دي كرسالة عادية، ومحدش غيرك هيشوفها:
+
+- `.replay` يحفظ كل اللي فات، و`.replay 30` يحفظ آخر 30 ثانية. والاختصار شغال كمان.
+- `.replays` يوريك تسجيلاتك.
+- `.openreplay 1` يشغل التسجيل في المتصفح، ومعاه الشات ومين كان موجود.
+
+الملفات هي هي، فتقدر تفتحها في ديسكورد العادي وتطلع منها فيديو. بس في حاجات مش ممكنة هناك:
+
+- Phoenix مش بيقول مين بيتكلم، فمفيش Solo.
+- صوتك انت مقفول لحد ما تشغله. ولو شغلته هيسجلك طول ما انت مش عامل ميوت، حتى لو مش دايس على زرار الكلام.
+
+<img src="images/phoenix.png" alt="تسجيل من Discord Phoenix مفتوح في المتصفح" width="860">
+
+لسه محدش جربه في مكالمة حقيقية على Phoenix. متستعملش حسابك الأساسي هناك، و[قولي شفت إيه](https://github.com/n3k4a-Edu/VoiceTimeMachine/issues).
 
 ### التحديثات
 

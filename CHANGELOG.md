@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.1.0
+
+- Works in Discord PTB and Canary, which was tested in both. N3kCord 1.15.23-n3k.3 or newer can install it there too
+- Fixes automatic saving, which stopped for the rest of the hour when its file was deleted or the folder was changed
+- Fixes two accounts that wrote into the same automatic file
+- An experimental version for Discord Phoenix, with [N3kCord](https://github.com/n3k4a-Edu/N3kCord): records the call and its chat, saves with `.replay` or the shortcut, and plays replays in the browser
+
 ## 1.0.0
 
 The first public version.

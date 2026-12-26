@@ -76,7 +76,7 @@ Messages, pictures, animated stickers, custom emojis, replies, reactions, edits,
 You need:
 
 - Windows 10 version 2004 or newer, or Windows 11, 64-bit
-- The Discord desktop app. Not the browser, and not Discord Phoenix
+- The Discord desktop app, not the browser. Discord PTB and Canary work too. For Discord Phoenix, see [below](#discord-phoenix-experimental)
 - Vencord with custom plugins
 
 > [!NOTE]
@@ -87,7 +87,7 @@ You need:
 You do not need a terminal. [N3kCord](https://github.com/n3k4a-Edu/N3kCord) installs the official Vencord together with your own plugins.
 
 1. Download `VoiceTimeMachine.zip` from the [latest release](https://github.com/n3k4a-Edu/VoiceTimeMachine/releases/latest) and extract it.
-2. In N3kCord, choose **Install custom plugins** and pick the extracted folder.
+2. In N3kCord, choose **Install custom plugins** and pick the extracted folder. If you use Discord PTB or Canary, select it in the list first.
 3. Turn on **VoiceTimeMachine**, install, and open Discord.
 
 ### With your own Vencord build
@@ -100,6 +100,29 @@ pnpm build
 ```
 
 Restart Discord and turn on **VoiceTimeMachine** in Settings > Vencord > Plugins. The folder name must end in `.desktop`.
+
+### Discord Phoenix (experimental)
+
+Vencord does not run in Phoenix, Discord's new native app. [N3kCord](https://github.com/n3k4a-Edu/N3kCord) 1.15.23-n3k.3 or newer has an engine for it, and the same folder brings a version of this plugin for that:
+
+1. Add the folder with **Install custom plugins**, as above.
+2. On N3kCord's **Phoenix** page, turn on **VoiceTimeMachine**.
+3. Open Phoenix from N3kCord.
+
+| You type, and only you see it | To |
+| --- | --- |
+| `.replay` or `.replay 30` | Save everything, or the last 30 seconds. The shortcut works too |
+| `.replays` | List your replays |
+| `.openreplay 1` | Play one in your browser, with its chat and who was there |
+
+It keeps the sound, the chat, the soundboard, and who joined, left or muted. The files are the same, so you can also open them in Discord Classic and export a video there. Some things are not possible:
+
+- Phoenix does not say who speaks, so there is no solo and no speaking on the timeline.
+- Your own voice is off until you turn it on. Then you are recorded whenever you are not muted, also while push to talk is not pressed.
+
+<img src="docs/images/phoenix.png" alt="A replay from Discord Phoenix, open in the browser: who was in the call and when, and the chat" width="860">
+
+Nobody has tried it in a real call on Phoenix yet, only with a simulated Discord. Do not use your main account there, and please [tell me what you see](https://github.com/n3k4a-Edu/VoiceTimeMachine/issues).
 
 ### Updates
 
