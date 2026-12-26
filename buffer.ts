@@ -7,7 +7,7 @@
 // Main process only: imported by native.ts and spool.ts, never by the renderer
 
 import { existsSync } from "fs";
-import { mkdir, open, readFile, writeFile } from "fs/promises";
+import { mkdir, open, readFile, rename, stat, writeFile } from "fs/promises";
 import { join } from "path";
 
 import type { Participant, ReplayConfig, ReplayEvent, ReplayMeta, Room } from "./types";
@@ -155,8 +155,13 @@ function silenceBounds(pcm: Int16Array): [number, number] | null {
     return [Math.max(0, first - padding), Math.min(pcm.length, last + 1 + padding)];
 }
 
-export function encodeWav(pcm: Int16Array) {
-    const dataSize = pcm.length * 2;
+// A crash halfway leaves the old file instead of half of a new one
+export async function writeAtomic(file: string, data: string | Buffer) {
+    await writeFile(`${file}.tmp`, data);
+    await rename(`${file}.tmp`, file);
+}
+
+function wavHeader(dataSize: number) {
     const header = Buffer.alloc(WAV_HEADER_SIZE);
     header.write("RIFF", 0);
     header.writeUInt32LE(36 + dataSize, 4);
@@ -171,8 +176,10 @@ export function encodeWav(pcm: Int16Array) {
     header.writeUInt16LE(16, 34);
     header.write("data", 36);
     header.writeUInt32LE(dataSize, 40);
-    return Buffer.concat([header, Buffer.from(pcm.buffer, pcm.byteOffset, dataSize)]);
+    return header;
 }
+
+export const encodeWav = (pcm: Int16Array) => Buffer.concat([wavHeader(pcm.length * 2), Buffer.from(pcm.buffer, pcm.byteOffset, pcm.byteLength)]);
 
 function formatDate(date: Date) {
     const pad = (n: number) => String(n).padStart(2, "0");
@@ -222,6 +229,11 @@ export function audioFile({ wav, ogg }: ReplayPaths) {
     return [wav, ogg.mix].find(existsSync) ?? null;
 }
 
+// How much of the WAV file belongs to the replay
+export async function replayFrames({ wav }: ReplayPaths, { frames }: ReplayMeta) {
+    return Math.min(frames ?? Infinity, Math.floor(((await stat(wav)).size - WAV_HEADER_SIZE) / 2));
+}
+
 export const readMeta = async (paths: ReplayPaths): Promise<ReplayMeta> => JSON.parse(await readFile(paths.meta, "utf8"));
 
 export interface SaveOptions {
@@ -252,7 +264,9 @@ export async function saveState(state: BufferState, { config, folder, participan
     if (!ranges.length) return { ok: false, code: "empty", error: "Nothing has been recorded yet. Join a voice channel first." };
 
     // Walk back from the newest audio until the wanted length is collected. Time spent out of voice does not count
-    const wantedMs = Math.min(seconds ?? config.maxSeconds, config.maxSeconds) * 1000;
+    // An automatic part has its own start, and may be longer than the buffer when a save was late
+    const hasOwnStart = auto && !recovered || windowStart > 0;
+    const wantedMs = hasOwnStart ? Infinity : Math.min(seconds ?? config.maxSeconds, config.maxSeconds) * 1000;
     const pieces: Range[] = [];
     let remaining = wantedMs;
     for (let i = ranges.length - 1; i >= 0 && remaining > 0; i--) {
@@ -385,6 +399,7 @@ export async function saveState(state: BufferState, { config, folder, participan
         createdAt: last,
         startedAt: Math.round(first + fromMs),
         durationMs,
+        frames: to - from,
         hasYou: mic != null,
         micGain,
         selfId: config.selfId,
@@ -404,7 +419,7 @@ export async function saveState(state: BufferState, { config, folder, participan
     await writeFile(paths.wav, encodeWav(mixed.subarray(from, to)), { flag: "wx" });
     await mkdir(paths.data, { recursive: true });
     if (mic) await writeFile(paths.you, encodeWav((mic as Int16Array).subarray(from, to)));
-    await writeFile(paths.meta, JSON.stringify(meta));
+    await writeAtomic(paths.meta, JSON.stringify(meta));
 
     return { ok: true, replayId, path: paths.wav, seconds: Math.round(durationMs / 1000) };
 }
@@ -423,28 +438,18 @@ interface Part {
     participants: Participant[];
 }
 
-// Writes PCM after the end of a WAV file and fixes the sizes in its header
-async function appendWav(path: string, pcm: Int16Array) {
-    const handle = await open(path, "r+");
+// Writes PCM after the first `frames` samples. Whatever an attempt that failed left there is replaced, so nothing is saved twice.
+// Your mic track can be new or too short, since you may talk for the first time partway, and then starts with silence
+async function writeWavPart(path: string, frames: number, pcm: Int16Array) {
+    const handle = await open(path, existsSync(path) ? "r+" : "w+");
     try {
-        const { size } = await handle.stat();
-        await handle.write(Buffer.from(pcm.buffer, pcm.byteOffset, pcm.byteLength), 0, pcm.byteLength, size);
-        const dataBytes = size - WAV_HEADER_SIZE + pcm.byteLength;
-        const field = Buffer.alloc(4);
-        field.writeUInt32LE(dataBytes + WAV_HEADER_SIZE - 8, 0);
-        await handle.write(field, 0, 4, 4);
-        field.writeUInt32LE(dataBytes, 0);
-        await handle.write(field, 0, 4, WAV_HEADER_SIZE - 4);
+        const start = WAV_HEADER_SIZE + frames * 2;
+        await handle.truncate(start);
+        await handle.write(new Uint8Array(pcm.buffer, pcm.byteOffset, pcm.byteLength), 0, pcm.byteLength, start);
+        await handle.write(wavHeader(frames * 2 + pcm.byteLength), 0, WAV_HEADER_SIZE, 0);
     } finally {
         await handle.close();
     }
-}
-
-// Your mic track starts with silence when you first talk partway into a growing replay
-async function writeSilence(path: string, ms: number) {
-    await writeFile(path, encodeWav(new Int16Array(0)));
-    const block = new Int16Array(SAMPLE_RATE * 10);
-    for (let left = msToFrames(ms); left > 0; left -= block.length) await appendWav(path, left >= block.length ? block : block.subarray(0, left));
 }
 
 // Adds a part to the end of a growing automatic replay: its audio after the audio, its events shifted by the length already there
@@ -452,15 +457,14 @@ async function appendPart(folder: string, id: string, part: Part): Promise<SaveO
     const paths = replayPaths(folder, id);
     const meta = await readMeta(paths);
     const offset = meta.durationMs;
+    const frames = await replayFrames(paths, meta);
     // Clock time the replay's audio reached so far, before this part moves it on
     const previousEnd = meta.createdAt;
     const shift = <T extends { t: number; }>(item: T) => ({ ...item, t: item.t + offset });
 
-    await appendWav(paths.wav, part.mixed);
-    if (part.mic || existsSync(paths.you)) {
-        if (!existsSync(paths.you)) await writeSilence(paths.you, offset);
-        await appendWav(paths.you, part.mic ?? new Int16Array(part.mixed.length));
-    }
+    await writeWavPart(paths.wav, frames, part.mixed);
+    if (part.mic || existsSync(paths.you)) await writeWavPart(paths.you, frames, part.mic ?? new Int16Array(part.mixed.length));
+    meta.frames = frames + part.mixed.length;
 
     meta.durationMs += part.durationMs;
     meta.createdAt = part.createdAt;
@@ -481,6 +485,6 @@ async function appendPart(folder: string, id: string, part: Part): Promise<SaveO
         if (known < 0) meta.participants.push(person);
         else meta.participants[known] = person;
     }
-    await writeFile(paths.meta, JSON.stringify(meta));
+    await writeAtomic(paths.meta, JSON.stringify(meta));
     return { ok: true, replayId: id, path: paths.wav, seconds: Math.round(meta.durationMs / 1000) };
 }

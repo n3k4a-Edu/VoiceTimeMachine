@@ -189,7 +189,8 @@ export function setEventChannel(id: string | null, freshSession: boolean) {
     watching.clear();
     // Names and avatars can differ per server
     knownParticipants.clear();
-    if (!id) return;
+    // Recording stops right after this, and what arrives later is dropped
+    if (!id) return flush();
 
     for (const state of Object.values(VoiceStateStore.getVoiceStatesForChannel(id) ?? {}) as VoiceStateLike[]) {
         recordVoice(state.userId, flagsOf(state, true));

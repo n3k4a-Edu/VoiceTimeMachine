@@ -119,6 +119,8 @@ export interface ReplayMeta {
     createdAt: number;
     startedAt: number;
     durationMs: number;
+    // Samples in the audio. Anything after them in the file is from a part that was not written completely. Missing in older replays
+    frames?: number;
     hasYou: boolean;
     micGain: number;
     selfId: string;

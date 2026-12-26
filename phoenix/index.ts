@@ -219,8 +219,12 @@ export default definePhoenixPlugin({
         isRecoveryChecked = true;
         void checkRecovery(NO_EVENT).then(async found => {
             if (!found) return;
-            if (context.settings.autoSave !== "0") await saveRecovery(NO_EVENT, true);
-            else context.notify(NAME, `Phoenix closed while it recorded. Send .replay recovered to save the last ${time(found.seconds)} from then.`);
+            if (context.settings.autoSave !== "0") {
+                do {
+                    const saved = await saveRecovery(NO_EVENT, true);
+                    if (saved && !saved.ok) return;
+                } while (await checkRecovery(NO_EVENT));
+            } else context.notify(NAME, `Phoenix closed while it recorded. Send .replay recovered to save the last ${time(found.seconds)} from then.`);
         });
     },
     stop(context) {
@@ -249,7 +253,7 @@ export default definePhoenixPlugin({
     async forget() {
         queue = queue.then(async () => {
             await shutdown(NO_EVENT);
-            if (await checkRecovery(NO_EVENT)) await discardRecovery(NO_EVENT);
+            while (await checkRecovery(NO_EVENT)) await discardRecovery(NO_EVENT);
         });
         await queue;
     },

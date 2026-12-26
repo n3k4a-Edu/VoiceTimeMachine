@@ -9,10 +9,10 @@ import { createHash } from "crypto";
 import { app, BrowserWindow, dialog, globalShortcut, IpcMainInvokeEvent, Notification, shell } from "electron";
 import addonBase64 from "file://voice_capture.node?base64";
 import { existsSync, mkdirSync, writeFileSync } from "fs";
-import { mkdir, open, readdir, readFile, rename, rm, rmdir, stat, writeFile } from "fs/promises";
-import { basename, join } from "path";
+import { mkdir, open, readdir, readFile, rename, rm, rmdir, writeFile } from "fs/promises";
+import { basename, dirname, join } from "path";
 
-import { audioFile, bufferedMs, Chunk, createBufferState, DATA_FOLDER, dayFolder, lastRecordedEnd, readMeta, recordedMsBetween, replayPaths, saveState, trimState, WAV_HEADER_SIZE } from "./buffer";
+import { audioFile, bufferedMs, Chunk, createBufferState, DATA_FOLDER, dayFolder, lastRecordedEnd, readMeta, recordedMsBetween, replayFrames, ReplayPaths, replayPaths, saveState, trimState, WAV_HEADER_SIZE } from "./buffer";
 import { clearSpool, deleteRecovery, findRecovery, flushSpool, loadRecovery, spoolChunk, spoolEvents } from "./spool";
 import { target } from "./target";
 import type { AudioTrack, CompressJob, Participant, RecoveryInfo, ReplayConfig, ReplayEvent, ReplayStatus, ReplaySummary, Room, SaveResult } from "./types";
@@ -28,6 +28,12 @@ const AUTO_SAVE_MIN_FINAL_MS = 5_000;
 const AUTO_FLUSH_MS = 5 * 60_000;
 // Leaves time for the last part of a period, which is written a moment after the period ends
 const COMPRESS_DELAY_MS = 2 * 60_000;
+// Your voice and events arrive up to a second after they happened, so an automatic part ends a little in the past
+const SETTLE_MS = 2000;
+// Audio that automatic saving did not save yet is kept at least this long, even with a shorter buffer
+const UNSAVED_LIMIT_MS = 10 * 60_000;
+// The recorder asks for new audio many times a second, so a longer pause means that the computer slept
+const SLEEP_MS = 30_000;
 const DAY_FOLDER = /^\d{4}-\d{2}-\d{2}$/;
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -49,6 +55,11 @@ let spoolTimer: ReturnType<typeof setInterval> | null = null;
 let autoTimer: ReturnType<typeof setInterval> | null = null;
 // Everything recorded before this was already saved by automatic saving
 let autoSavedUntil = 0;
+// End of the part that is being saved. Events from before it that arrive now belong to the next part
+let autoSavingUntil = 0;
+let lastPollAt = 0;
+// The last time the computer slept in a call. By the clock, the audio from before is older than the buffer keeps
+let slept: { at: number; wokeAt: number; } | null = null;
 // The automatic replay still growing, and the clock time when it ends and the next one begins
 let autoFile: { id: string; until: number; } | null = null;
 let autoSaving: Promise<void> | null = null;
@@ -99,7 +110,15 @@ function loadAddon() {
     return addon = module.exports;
 }
 
-const trimLive = () => trimState(live, Date.now() - config.maxSeconds * 1000 - 1000);
+function trimCutoff() {
+    const now = Date.now();
+    if (config.autoSaveMinutes && slept && autoSavedUntil < slept.at && now - slept.wokeAt < UNSAVED_LIMIT_MS) return -Infinity;
+    const cutoff = now - config.maxSeconds * 1000 - 1000;
+    if (!config.autoSaveMinutes) return cutoff;
+    return Math.min(cutoff, Math.max(autoSavedUntil, now - Math.max(config.maxSeconds * 1000, UNSAVED_LIMIT_MS)));
+}
+
+const trimLive = () => trimState(live, trimCutoff());
 
 function addChunk(kind: "loopback" | "mic", chunk: Chunk) {
     live[kind].push(chunk);
@@ -121,9 +140,9 @@ function storeRuns(runs: CaptureRun[]) {
     for (const { startMs, samples } of runs) addChunk("loopback", { startMs, pcm: samples });
 }
 
-function closeRecording() {
+function closeRecording(end = Date.now()) {
     const last = live.recorded[live.recorded.length - 1];
-    if (last && last.end == null) last.end = Date.now();
+    if (last && last.end == null) last.end = Math.max(last.start, end);
 }
 
 function stopTimers() {
@@ -133,7 +152,7 @@ function stopTimers() {
     pollTimer = spoolTimer = autoTimer = null;
 }
 
-const spoolNow = () => flushSpool(live, participants, config, autoSavedUntil);
+const spoolNow = () => flushSpool(live, participants, config, autoSavedUntil, trimCutoff());
 
 // Saves everything recorded since the last automatic save once a full part is ready, or whatever is left when `final`
 // Periods follow the clock (on the hour for hourly files) and always end at midnight, so every day is separate
@@ -146,9 +165,9 @@ function nextBoundary(t: number, periodMs: number) {
     return Math.min(next, midnight.getTime());
 }
 
-function isReplayThere(id: string) {
-    const { wav, meta } = replayPaths(replayFolder(), id);
-    return existsSync(wav) && existsSync(meta);
+async function canGrow(id: string) {
+    const paths = replayPaths(replayFolder(), id);
+    return existsSync(paths.wav) && await readMeta(paths).then(() => true, () => false);
 }
 
 // After Discord restarts (an update, a crash, closing it) recording continues in this period's file instead of starting another
@@ -162,7 +181,7 @@ async function findPeriodFile(boundary: number, from: number) {
             const meta = await readMeta(replayPaths(folder, id));
             if (!meta.auto || meta.recovered || meta.createdAt > from) continue;
             // Another Discord or account may still write to its own file
-            if (meta.client !== config.client || meta.selfId !== config.selfId || !isReplayThere(id)) continue;
+            if (meta.client !== config.client || meta.selfId !== config.selfId || !existsSync(replayPaths(folder, id).wav)) continue;
             if (nextBoundary(meta.startedAt, config.autoSaveMinutes * 60_000) !== boundary) continue;
             if (!best || meta.createdAt > best.createdAt) best = { id, createdAt: meta.createdAt };
         } catch { }
@@ -170,22 +189,24 @@ async function findPeriodFile(boundary: number, from: number) {
     return best?.id;
 }
 
-async function runAutoSave(final: boolean) {
+// With `until`, everything up to then is saved, however little it is
+async function runAutoSave(until?: number) {
     try {
         if (capturing) poll();
-        const end = capturing ? Date.now() : lastRecordedEnd(live);
+        const end = until ?? (capturing ? Date.now() - SETTLE_MS : lastRecordedEnd(live));
         const from = Math.max(autoSavedUntil, live.recorded[0]?.start ?? end);
         const boundary = nextBoundary(from, config.autoSaveMinutes * 60_000);
         const partEnd = Math.min(end, boundary);
         const crossing = end >= boundary;
         // Gone when it was deleted or moved, or when another folder was chosen
-        let appendTo = autoFile?.until === boundary && isReplayThere(autoFile.id) ? autoFile.id : undefined;
+        let appendTo = autoFile?.until === boundary && await canGrow(autoFile.id) ? autoFile.id : undefined;
         const pending = recordedMsBetween(live, autoSavedUntil, partEnd);
         // The buffer must still hold the part when it is written, so small buffers flush sooner
         const flushMs = Math.min(AUTO_FLUSH_MS, config.maxSeconds * 800);
-        if (!crossing && pending < (final ? (appendTo ? 1 : AUTO_SAVE_MIN_FINAL_MS) : flushMs)) return;
+        if (!crossing && pending < (until != null ? (appendTo ? 1 : AUTO_SAVE_MIN_FINAL_MS) : flushMs)) return;
 
         if (pending > 0) {
+            autoSavingUntil = partEnd;
             appendTo ??= await findPeriodFile(boundary, from);
             const result = await saveState(live, { config, folder: replayFolder(), participants, endMs: partEnd, fromMs: autoSavedUntil, auto: true, appendTo, compressAfter: config.compress ? boundary : undefined });
             // A failed write is retried at the next check. Silent or empty parts are skipped for good
@@ -209,12 +230,23 @@ async function runAutoSave(final: boolean) {
     }
 }
 
-function autoSave(final: boolean): Promise<void> {
+// One save stops at the end of its period, and a call can end right after one
+async function saveUntil(until: number) {
+    let before: number;
+    do {
+        before = autoSavedUntil;
+        await runAutoSave(until);
+    } while (autoSavedUntil > before && autoSavedUntil < until && !lastAutoSaveError);
+}
+
+function autoSave(until?: number): Promise<void> {
     if (!config.autoSaveMinutes) return Promise.resolve();
-    if (autoSaving) return autoSaving;
-    // Cleared in .finally, after the assignment. Clearing inside runAutoSave would happen before it when it returns early
-    autoSaving = runAutoSave(final).finally(() => { autoSaving = null; });
-    return autoSaving;
+    if (autoSaving && until == null) return autoSaving;
+
+    const current: Promise<void> = (autoSaving ?? Promise.resolve())
+        .then(() => until == null ? runAutoSave() : saveUntil(until))
+        .finally(() => { if (autoSaving === current) autoSaving = null; });
+    return autoSaving = current;
 }
 
 // Every replay id: ones in day folders ("2026-12-24/<name>") and older ones saved straight in the folder
@@ -236,7 +268,7 @@ async function removeReplayFiles(folder: string, id: string) {
     const paths = replayPaths(folder, id);
     await rm(paths.wav, { force: true });
     await rm(paths.ogg.mix, { force: true });
-    await rm(videoPath(id), { force: true });
+    for (const video of await videosOf(paths)) await rm(video, { force: true });
     await rm(paths.data, { recursive: true, force: true });
     // An emptied day folder goes too
     const day = id.includes("/") ? id.split("/")[0] : null;
@@ -261,18 +293,41 @@ export async function cleanupAutoSaves(_?: IpcMainInvokeEvent) {
     }
 }
 
+// The call went on without this computer, so the time in between is cut like time out of voice
+function wakeUp(sleptAt: number, now: number) {
+    closeRecording(sleptAt);
+    live.recorded.push({ start: now, end: null });
+    slept = { at: sleptAt, wokeAt: now };
+    autoSave(sleptAt);
+}
+
+// What was still on when the last recording ended. Without this, people from then would be in the next one
+function endOldStates(t: number) {
+    const states = new Map([...live.baseline.values(), ...live.events].map(event => [`${event.type}:${event.userId}`, event]));
+    const ended = [...states.values()].flatMap<ReplayEvent>(event => {
+        if (event.type === "voice") return event.inChannel ? [{ ...event, t, inChannel: false }] : [];
+        return "on" in event && event.on ? [{ ...event, t, on: false } as ReplayEvent] : [];
+    });
+    live.events.push(...ended);
+    spoolEvents(ended);
+}
+
 function poll() {
     if (!addon) return;
 
     const { recording, error, runs } = addon.drain();
     storeRuns(runs);
 
+    const now = Date.now();
+    if (capturing && now - lastPollAt > SLEEP_MS) wakeUp(lastPollAt, now);
+    lastPollAt = now;
+
     if (error) captureError = error;
     if (!recording && capturing) {
         capturing = false;
         closeRecording();
         stopTimers();
-        autoSave(true).then(spoolNow);
+        autoSave(lastRecordedEnd(live)).then(spoolNow);
     }
 
     if (capturing) trimLive();
@@ -290,12 +345,14 @@ export async function start(_: IpcMainInvokeEvent): Promise<{ ok: boolean; fresh
 
     captureError = null;
     capturing = true;
+    lastPollAt = Date.now();
     trimLive();
-    live.recorded.push({ start: Date.now(), end: null });
+    endOldStates(lastPollAt);
+    live.recorded.push({ start: lastPollAt, end: null });
     noteRoom();
     pollTimer = setInterval(poll, POLL_INTERVAL_MS);
     spoolTimer = setInterval(spoolNow, SPOOL_INTERVAL_MS);
-    autoTimer = setInterval(() => autoSave(false), AUTO_SAVE_CHECK_MS);
+    autoTimer = setInterval(() => autoSave(), AUTO_SAVE_CHECK_MS);
     return { ok: true, fresh: true };
 }
 
@@ -310,7 +367,7 @@ export async function stop(_: IpcMainInvokeEvent) {
         storeRuns(addon.drain().runs);
     }
     closeRecording();
-    await autoSave(true);
+    await autoSave(lastRecordedEnd(live));
     await spoolNow();
 }
 
@@ -328,8 +385,12 @@ export function pushMic(_: IpcMainInvokeEvent, startMs: number, pcm: Uint8Array)
 
 export function pushEvents(_: IpcMainInvokeEvent, newEvents: ReplayEvent[]) {
     if (!capturing) return;
-    live.events.push(...newEvents);
-    spoolEvents(newEvents);
+    // A message with a picture arrives after the picture has loaded, when its part can already be saved
+    const events = config.autoSaveMinutes ? newEvents.map(e => e.t > autoSavingUntil ? e : { ...e, t: autoSavingUntil + 1 }) : newEvents;
+    const isLate = events.some(e => e.t < (live.events[live.events.length - 1]?.t ?? 0));
+    live.events.push(...events);
+    if (isLate) live.events.sort((a, b) => a.t - b.t);
+    spoolEvents(events);
 }
 
 export function pushParticipants(_: IpcMainInvokeEvent, newParticipants: Participant[]) {
@@ -491,8 +552,9 @@ export async function readReplay(_: IpcMainInvokeEvent, id: string) {
         return { meta, compressed: true as const, others: new Uint8Array(await readFile(hasYou ? others : mix)), you: hasYou ? new Uint8Array(await readFile(you)) : null };
     }
 
-    const mixWav = await readFile(paths.wav);
-    const youWav = meta.hasYou && existsSync(paths.you) ? await readFile(paths.you) : null;
+    const end = WAV_HEADER_SIZE + await replayFrames(paths, meta) * 2;
+    const mixWav = (await readFile(paths.wav)).subarray(0, end);
+    const youWav = meta.hasYou && existsSync(paths.you) ? (await readFile(paths.you)).subarray(0, end) : null;
 
     return {
         meta,
@@ -512,17 +574,16 @@ export async function nextToCompress(_: IpcMainInvokeEvent, skip: string[]): Pro
     const folder = replayFolder();
     for (const id of await replayIds(folder)) {
         const paths = replayPaths(folder, id);
-        if (skip.includes(id) || keptAsWav.has(paths.wav) || id === autoFile?.id || !existsSync(paths.wav)) continue;
+        if (skip.includes(id) || keptAsWav.has(paths.wav) || !existsSync(paths.wav)) continue;
         try {
-            const { compressAfter, createdAt, hasYou } = await readMeta(paths);
+            const meta = await readMeta(paths);
+            const { compressAfter, createdAt, hasYou } = meta;
             if (compressAfter == null) keptAsWav.add(paths.wav);
-            else if (Date.now() > compressAfter + COMPRESS_DELAY_MS) return { id, createdAt, hasYou: hasYou && existsSync(paths.you), frames: await wavFrames(paths.wav) };
+            else if (Date.now() > compressAfter + COMPRESS_DELAY_MS) return { id, createdAt, hasYou: hasYou && existsSync(paths.you), frames: await replayFrames(paths, meta) };
         } catch { }
     }
     return null;
 }
-
-const wavFrames = async (path: string) => Math.floor(((await stat(path)).size - WAV_HEADER_SIZE) / 2);
 
 async function readWavBlock(path: string, offset: number, frames: number) {
     const block = new Int16Array(frames);
@@ -559,8 +620,11 @@ export async function storeCompressed(_: IpcMainInvokeEvent, { id, createdAt, fr
             await writeFile(temporary(track), data);
             if (!(await readFile(temporary(track))).equals(data)) throw new Error("The compressed file was not written correctly");
         }
-        // It was deleted, or another Discord added to it
-        if (!existsSync(paths.wav) || (await readMeta(paths)).createdAt !== createdAt || await wavFrames(paths.wav) !== frames) return false;
+        // It was deleted, or something was added to it
+        await autoSaving;
+        if (!existsSync(paths.wav)) return false;
+        const meta = await readMeta(paths);
+        if (meta.createdAt !== createdAt || await replayFrames(paths, meta) !== frames) return false;
 
         // The WAV files go last, so there is a complete recording at every moment
         for (const track of wanted) await rename(temporary(track), paths.ogg[track]);
@@ -572,18 +636,28 @@ export async function storeCompressed(_: IpcMainInvokeEvent, { id, createdAt, fr
     }
 }
 
-// Exported videos sit next to the replay's WAV with the same name
-const videoPath = (id: string) => replayPaths(replayFolder(), id).wav.replace(/\.wav$/, ".webm");
+// Exported videos sit next to the replay with the same name. A part of it says which: "<replay> [1-00 to 2-30].webm"
+const CLIP = /^[\d-]+ to [\d-]+$/;
+let lastVideo: string | null = null;
 
-export async function saveVideo(_: IpcMainInvokeEvent, id: string, data: Uint8Array) {
-    const path = videoPath(id);
-    await writeFile(path, data);
-    return path;
+export async function saveVideo(_: IpcMainInvokeEvent, id: string, clip: string, data: Uint8Array) {
+    if (clip && !CLIP.test(clip)) throw new Error("Invalid clip name");
+    const base = replayPaths(replayFolder(), id).wav.replace(/\.wav$/, clip && ` [${clip}]`);
+    let path = `${base}.webm`;
+    for (let n = 2; existsSync(path); n++) path = `${base} [${n}].webm`;
+    await writeFile(path, data, { flag: "wx" });
+    return lastVideo = path;
 }
 
-export function showVideo(_: IpcMainInvokeEvent, id: string) {
-    const path = videoPath(id);
-    if (existsSync(path)) shell.showItemInFolder(path);
+export function showVideo(_: IpcMainInvokeEvent) {
+    if (lastVideo && existsSync(lastVideo)) shell.showItemInFolder(lastVideo);
+}
+
+async function videosOf({ wav }: ReplayPaths) {
+    const folder = dirname(wav);
+    const name = basename(wav, ".wav");
+    const names = await readdir(folder).catch(() => [] as string[]);
+    return names.filter(file => file === `${name}.webm` || file.startsWith(`${name} [`) && file.endsWith("].webm")).map(file => join(folder, file));
 }
 
 export async function saveSound(_: IpcMainInvokeEvent, fileName: string, data: Uint8Array) {
@@ -675,7 +749,8 @@ export async function shutdown(_: IpcMainInvokeEvent) {
     setHotkey(_, "");
     await stop(_);
     Object.assign(live, createBufferState());
-    autoSavedUntil = 0;
+    autoSavedUntil = autoSavingUntil = 0;
     autoFile = null;
+    slept = null;
     await clearSpool();
 }

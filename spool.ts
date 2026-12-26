@@ -7,10 +7,11 @@
 // Main process only. Mirrors the replay buffer to disk so it survives Discord crashing or closing
 
 import { DATA_DIR } from "@main/utils/constants";
-import { mkdir, readdir, readFile, rename, rm, unlink, writeFile } from "fs/promises";
+import { mkdir, readdir, readFile, rm, unlink } from "fs/promises";
+import { uptime } from "os";
 import { join } from "path";
 
-import { BufferState, Chunk, chunkEnd, createBufferState, lastRecordedEnd, OpenRange, recordedMsBetween, roomsLabel } from "./buffer";
+import { BufferState, Chunk, chunkEnd, createBufferState, lastRecordedEnd, OpenRange, recordedMsBetween, roomsLabel, writeAtomic } from "./buffer";
 import type { Participant, RecoveryInfo, ReplayConfig, ReplayEvent, Room } from "./types";
 
 const SPOOL_DIR = join(DATA_DIR, "voiceTimeMachine", "spool");
@@ -77,12 +78,7 @@ function decodeSegment(data: Buffer) {
     return { loopback: read(header.loopback), mic: read(header.mic), events: header.events };
 }
 
-async function writeAtomic(file: string, data: string | Buffer) {
-    await writeFile(`${file}.tmp`, data);
-    await rename(`${file}.tmp`, file);
-}
-
-async function flushNow(state: BufferState, participants: Map<string, Participant>, config: ReplayConfig, autoSavedUntil: number) {
+async function flushNow(state: BufferState, participants: Map<string, Participant>, config: ReplayConfig, autoSavedUntil: number, cutoff: number) {
     await mkdir(RUN_DIR, { recursive: true });
 
     const batch = pending;
@@ -107,15 +103,14 @@ async function flushNow(state: BufferState, participants: Map<string, Participan
     await writeAtomic(join(RUN_DIR, "state.json"), JSON.stringify(meta));
 
     // Segments older than the buffer window can never be part of a replay again
-    const cutoff = Date.now() - config.maxSeconds * 1000 - 5000;
-    while (segments.length && segments[0].newest < cutoff) {
+    while (segments.length && segments[0].newest < cutoff - 5000) {
         await unlink(segments.shift()!.file).catch(() => { });
     }
 }
 
-export function flushSpool(state: BufferState, participants: Map<string, Participant>, config: ReplayConfig, autoSavedUntil: number) {
+export function flushSpool(state: BufferState, participants: Map<string, Participant>, config: ReplayConfig, autoSavedUntil: number, cutoff: number) {
     // Flushes never overlap, and a failed one only costs the audio of that interval
-    flushChain = flushChain.then(() => flushNow(state, participants, config, autoSavedUntil)).catch(() => { });
+    flushChain = flushChain.then(() => flushNow(state, participants, config, autoSavedUntil, cutoff)).catch(() => { });
     return flushChain;
 }
 
@@ -134,11 +129,23 @@ async function readSpoolMeta(dir: string): Promise<SpoolMeta | null> {
     }
 }
 
+// Stable, PTB and Canary share this folder, and each of them names its own after its process
+function isRunning(entry: string) {
+    const [startedAt, pid] = entry.split("-").map(Number);
+    // Windows gives the number of an ended process to another one, above all after a restart
+    if (startedAt < Date.now() - uptime() * 1000) return false;
+    try {
+        return process.kill(pid, 0);
+    } catch (e) {
+        return (e as NodeJS.ErrnoException).code === "EPERM";
+    }
+}
+
 function rangesUpTo(ranges: OpenRange[], end: number) {
     return ranges.map(r => ({ start: r.start, end: r.end ?? end }));
 }
 
-// Finds the newest audio left behind by an earlier run. Old or empty leftovers are deleted
+// Finds the newest audio left behind by an earlier run. Old or empty leftovers are deleted, and others wait for their turn
 export async function findRecovery(): Promise<{ dir: string; info: RecoveryInfo; } | null> {
     let entries: string[];
     try {
@@ -154,10 +161,11 @@ export async function findRecovery(): Promise<{ dir: string; info: RecoveryInfo;
 
         const meta = await readSpoolMeta(dir);
         const age = meta ? Date.now() - meta.savedAt : Infinity;
+        if (isRunning(entry) && (!meta || age <= MAX_RECOVERY_AGE_MS)) continue;
         const state = { ...createBufferState(), recorded: meta ? rangesUpTo(meta.recorded, meta.savedAt) : [] };
         const end = lastRecordedEnd(state);
         // Only audio that automatic saving did not already save is worth recovering
-        const from = Math.max(meta?.autoSavedUntil ?? 0, end - (meta?.config.maxSeconds ?? 0) * 1000);
+        const from = meta?.autoSavedUntil || end - (meta?.config.maxSeconds ?? 0) * 1000;
         const seconds = meta ? recordedMsBetween(state, from, end) / 1000 : 0;
 
         if (!meta || age > MAX_RECOVERY_AGE_MS || seconds < 1) {
@@ -166,12 +174,7 @@ export async function findRecovery(): Promise<{ dir: string; info: RecoveryInfo;
         }
 
         const info = { seconds, label: roomsLabel(meta.rooms), closedAt: meta.savedAt };
-        if (!best || info.closedAt > best.info.closedAt) {
-            if (best) await rm(best.dir, { recursive: true, force: true }).catch(() => { });
-            best = { dir, info };
-        } else {
-            await rm(dir, { recursive: true, force: true }).catch(() => { });
-        }
+        if (!best || info.closedAt > best.info.closedAt) best = { dir, info };
     }
     return best;
 }
