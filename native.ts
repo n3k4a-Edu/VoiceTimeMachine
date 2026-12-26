@@ -388,7 +388,7 @@ export async function checkRecovery(_: IpcMainInvokeEvent) {
     return recovery?.info ?? null;
 }
 
-export async function saveRecovery(_: IpcMainInvokeEvent, auto = false) {
+export async function saveRecovery(_: IpcMainInvokeEvent, auto = false): Promise<SaveResult | null> {
     const id = ++saveCounter;
     if (!recovery) return lastSave = { id, ok: false, error: "There is no recovered audio to save." };
 
@@ -404,10 +404,14 @@ export async function saveRecovery(_: IpcMainInvokeEvent, auto = false) {
             recovered: true,
             auto
         });
-        if (result.ok) {
+        // Silent or very short audio can never be saved, so it would be offered forever
+        const isWorthless = !result.ok && result.code != null;
+        if (result.ok || isWorthless) {
             await deleteRecovery(recovery.dir);
             recovery = null;
         }
+        // Nobody asked for an automatic save, so there is nothing to tell
+        if (auto && isWorthless) return null;
         return lastSave = { id, ...result };
     } catch (e) {
         return lastSave = { id, ok: false, error: e instanceof Error ? e.message : String(e) };

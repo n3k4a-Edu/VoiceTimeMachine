@@ -10,7 +10,7 @@ import { readFile, writeFile } from "fs/promises";
 import { join } from "path";
 
 import { replayPaths } from "../buffer";
-import { checkRecovery, configure, discardRecovery, getDefaultFolder, getStatus, listReplays, openFolder, save, saveRecovery, setHotkey, shutdown, start as startRecorder, stop as stopRecorder } from "../native";
+import { checkRecovery, checkUpdate, configure, discardRecovery, getDefaultFolder, getStatus, listReplays, openFolder, save, saveRecovery, setHotkey, shutdown, start as startRecorder, stop as stopRecorder } from "../native";
 import { target } from "../target";
 import type { ReplayMeta, SaveResult } from "../types";
 import { currentCall, followCall, loadPicture, NO_EVENT, onSoundboard, onStream, updateVoices } from "./call";
@@ -46,6 +46,7 @@ const settings = {
     micVolume: { type: "number", description: "Volume of your own voice in saved replays (%)", default: 100, min: 0, max: 200 },
     trimSilence: { type: "boolean", description: "Cut silence at the start and end of saved replays", default: true },
     showRecording: { type: "boolean", description: "Show in a corner of Discord that it records", default: true },
+    checkUpdates: { type: "boolean", description: "Look for a new version of this plugin on GitHub when Phoenix starts, and every few hours", default: true },
     saveFolder: { type: "string", description: "Folder replays are saved to. Without one it is Voice Replays in your documents, like in Discord Classic", default: "" }
 } satisfies Settings;
 type ReplayContext = Context<typeof settings>;
@@ -54,6 +55,7 @@ const VOICE_EVENTS = ["READY", "READY_SUPPLEMENTAL", "VOICE_STATE_UPDATE", "VOIC
 /** How long a call goes on while Phoenix is not connected. */
 const GRACE_MS = 15_000;
 const WATCH_MS = 5000;
+const UPDATE_CHECK_MS = 3 * 60 * 60_000;
 const MAX_LISTED = 10;
 const NAME = "VoiceTimeMachine";
 
@@ -66,6 +68,7 @@ const told = new Set<string>();
 let failed: string | null = null;
 let isRecoveryChecked = false;
 let hotkey: string | null = null;
+let toldVersion: string | null = null;
 let queue: Promise<unknown> = Promise.resolve();
 
 /** The voice channel this Phoenix is in, and not another device of the same account. */
@@ -172,6 +175,14 @@ function update(context: ReplayContext) {
     return queue;
 }
 
+async function lookForUpdate(context: ReplayContext) {
+    context.after(UPDATE_CHECK_MS, () => lookForUpdate(context));
+    const update = context.settings.checkUpdates ? await checkUpdate(NO_EVENT) : null;
+    if (!update || update.version === toldVersion) return;
+    toldVersion = update.version;
+    context.notify(NAME, `Version ${update.version} is out. Download it from github.com/n3k4a-Edu/VoiceTimeMachine and add its folder in N3kCord again.`);
+}
+
 function endOffline(context: ReplayContext) {
     if (!offline.has(context)) return;
     offline.set(context, true);
@@ -203,6 +214,7 @@ export default definePhoenixPlugin({
         useHotkey(context, context.settings.hotkey.trim());
         if (!currentCall()) setUp(context);
         void update(context);
+        void lookForUpdate(context);
         if (isRecoveryChecked) return;
         isRecoveryChecked = true;
         void checkRecovery(NO_EVENT).then(async found => {
@@ -266,7 +278,7 @@ export default definePhoenixPlugin({
             description: "Saves what was just said in voice. With a number only that many seconds. \"recovered\" saves what was left when Phoenix closed",
             options: "[seconds | recovered]",
             async run([wanted], context) {
-                if (wanted === "recovered") return describeSave(await saveRecovery(NO_EVENT));
+                if (wanted === "recovered") return describeSave((await saveRecovery(NO_EVENT))!);
                 if (wanted !== undefined && !/^\d{1,4}$/.test(wanted) || wanted === "0") return false;
                 setUp(context);
                 return describeSave(await save(NO_EVENT, wanted === undefined ? undefined : Number(wanted)));
