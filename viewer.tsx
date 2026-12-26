@@ -14,6 +14,7 @@ import { ChannelStore, ContextMenuApi, Menu, PermissionsBits, PermissionStore, S
 import type { KeyboardEvent, MouseEvent, PointerEvent } from "react";
 
 import { ChatView } from "./chatView";
+import { createEngine, Engine, LoadedReplay } from "./engine";
 import { openExportModal } from "./export";
 import { ChatIcon, DeafenIcon, FolderIcon, JoinIcon, LeaveIcon, MicOffIcon, PauseIcon, PlayIcon, TrashIcon, VideoIcon, VoiceChannelIcon, VolumeIcon, VolumeOffIcon } from "./icons";
 import { LiveIdentity, useLiveIdentity } from "./identity";
@@ -24,7 +25,6 @@ import { buildChat, buildLanes, ChatMessage, formatDate, formatTime, intersect, 
 import type { ReplayMeta, ReplaySummary, Room } from "./types";
 
 const cl = classNameFactory("vc-vr-");
-const SAMPLE_RATE = 48000;
 const SEEK_STEP_S = 5;
 // Solo playback starts slightly before each turn and runs slightly past it so syllables are not cut off
 const SOLO_PRE_ROLL_MS = 150;
@@ -36,8 +36,8 @@ const SPEECH_PAD_BEFORE_MS = 250;
 const SPEECH_PAD_AFTER_MS = 300;
 // Shorter solo fragments sound like stutter rather than speech
 const MIN_SOLO_SEGMENT_MS = 600;
-const FADE_S = 0.012;
-const GAIN_SMOOTHING_S = 0.03;
+// Volumes and solo while Discord is minimized
+const HIDDEN_TICK_MS = 100;
 
 // Screen share audio is never the person's own voice, so it counts as someone else in a solo, even their own
 function othersSpeaking(lane: Lane, lanes: Lane[], soundboard: Segment[] = []) {
@@ -63,23 +63,6 @@ interface Marker {
     title: string;
 }
 
-interface LoadedReplay {
-    meta: ReplayMeta;
-    mix: Int16Array;
-    you: Int16Array | null;
-}
-
-interface Engine {
-    duration: number;
-    readonly playing: boolean;
-    now(): number;
-    play(from?: number): void;
-    pause(): void;
-    seek(seconds: number): void;
-    setGains(others: number, you: number): void;
-    dispose(): void;
-}
-
 const toInt16 = (bytes: Uint8Array) => {
     const aligned = bytes.byteOffset % 2 ? bytes.slice() : bytes;
     return new Int16Array(aligned.buffer, aligned.byteOffset, aligned.byteLength >> 1);
@@ -94,109 +77,6 @@ async function loadReplay(id: string): Promise<LoadedReplay> {
     // Everything after this works with the mix, so your voice goes back in. Values too loud for 16 bits are cut off, as when it was recorded
     if (you) for (let i = 0; i < others.length; i++) others[i] = Math.max(-32768, Math.min(32767, others[i] + Math.round(you[i] * meta.micGain)));
     return { meta, mix: others, you };
-}
-
-// The mix contains your own voice, so "Others" is the mix minus your track. That keeps disk usage at two files per replay
-function createEngine({ meta, mix, you }: LoadedReplay): Engine {
-    const context = new AudioContext({ sampleRate: SAMPLE_RATE });
-    const duration = mix.length / SAMPLE_RATE;
-
-    const others = context.createBuffer(1, Math.max(1, mix.length), SAMPLE_RATE);
-    const othersData = others.getChannelData(0);
-    for (let i = 0; i < mix.length; i++) {
-        othersData[i] = (you ? mix[i] - Math.round(you[i] * meta.micGain) : mix[i]) / 32768;
-    }
-
-    let youBuffer: AudioBuffer | null = null;
-    if (you) {
-        youBuffer = context.createBuffer(1, Math.max(1, you.length), SAMPLE_RATE);
-        const youData = youBuffer.getChannelData(0);
-        for (let i = 0; i < you.length; i++) youData[i] = you[i] / 32768;
-    }
-
-    const othersGain = context.createGain();
-    const youGain = context.createGain();
-    othersGain.connect(context.destination);
-    youGain.connect(context.destination);
-
-    let sources: { source: AudioBufferSourceNode; fade: GainNode; }[] = [];
-    let lastOthers = 1;
-    let lastYou = 1;
-    let startedAt = 0;
-    let offset = 0;
-    let playing = false;
-
-    // Short fades avoid clicks when solo playback jumps between turns
-    const stopSources = () => {
-        const t = context.currentTime;
-        for (const { source, fade } of sources) {
-            fade.gain.cancelScheduledValues(t);
-            fade.gain.setValueAtTime(fade.gain.value, t);
-            fade.gain.linearRampToValueAtTime(0, t + FADE_S);
-            source.onended = () => {
-                source.disconnect();
-                fade.disconnect();
-            };
-            try { source.stop(t + FADE_S); } catch { }
-        }
-        sources = [];
-    };
-
-    const now = () => playing ? Math.min(offset + context.currentTime - startedAt, duration) : offset;
-
-    const play = (from = now()) => {
-        if (from >= duration - 0.05) from = 0;
-        stopSources();
-        context.resume();
-        const t = context.currentTime;
-        for (const [buffer, gain] of [[others, othersGain], [youBuffer, youGain]] as const) {
-            if (!buffer) continue;
-            const source = context.createBufferSource();
-            const fade = context.createGain();
-            fade.gain.setValueAtTime(0, t);
-            fade.gain.linearRampToValueAtTime(1, t + FADE_S);
-            source.buffer = buffer;
-            source.connect(fade).connect(gain);
-            source.start(t, from);
-            sources.push({ source, fade });
-        }
-        startedAt = context.currentTime;
-        offset = from;
-        // Tell the recorder, otherwise this playback ends up inside the next replay
-        if (!playing) Native.setViewerPlayback(true);
-        playing = true;
-    };
-
-    return {
-        duration,
-        get playing() { return playing; },
-        now,
-        play,
-        pause() {
-            offset = now();
-            stopSources();
-            if (playing) Native.setViewerPlayback(false);
-            playing = false;
-        },
-        seek(seconds) {
-            const target = Math.min(Math.max(seconds, 0), duration);
-            if (playing) play(target);
-            else offset = target;
-        },
-        setGains(othersValue, youValue) {
-            // Called every frame, so only schedule a ramp when the target actually changes
-            const t = context.currentTime;
-            if (othersValue !== lastOthers) othersGain.gain.setTargetAtTime(othersValue, t, GAIN_SMOOTHING_S);
-            if (youValue !== lastYou) youGain.gain.setTargetAtTime(youValue, t, GAIN_SMOOTHING_S);
-            lastOthers = othersValue;
-            lastYou = youValue;
-        },
-        dispose() {
-            if (playing) Native.setViewerPlayback(false);
-            stopSources();
-            context.close().catch(() => { });
-        }
-    };
 }
 
 const VoiceActions = findByPropsLazy("selectVoiceChannel", "selectChannel");
@@ -657,7 +537,7 @@ function Player({ data, onDeleted, onShowPerson }: { data: LoadedReplay; onDelet
 
     useEffect(() => {
         let frame = 0;
-        const tick = () => {
+        const update = () => {
             let t = engine.now();
             const state = live.current;
             const volumeOf = (id: string) => (state.volumes[id] ?? 100) / 100;
@@ -677,23 +557,27 @@ function Player({ data, onDeleted, onShowPerson }: { data: LoadedReplay; onDelet
                 // Solo mode skips straight to the next moment the chosen person talks alone. Segments already include the pre-roll
                 if (segments.length && !segments.some(s => tMs >= s.start - 30 && tMs < s.end)) {
                     const next = segments.find(s => s.start > tMs);
-                    if (next) engine.seek(next.start / 1000);
-                    else engine.seek(engine.duration);
+                    engine.seek(next ? next.start / 1000 : engine.duration);
                     t = engine.now();
                 }
-                if (t >= engine.duration) {
-                    engine.pause();
-                    setPlaying(false);
-                }
             }
-
+            return t;
+        };
+        const tick = () => {
+            const t = update();
+            // It also ends on its own
+            setPlaying(engine.playing);
             rootRef.current?.style.setProperty("--vr-progress", String(engine.duration ? t / engine.duration : 0));
             const nextTenths = Math.floor(t * 10);
             setTenths(prev => prev === nextTenths ? prev : nextTenths);
             frame = requestAnimationFrame(tick);
         };
         frame = requestAnimationFrame(tick);
-        return () => cancelAnimationFrame(frame);
+        const hiddenTimer = setInterval(() => document.hidden && update(), HIDDEN_TICK_MS);
+        return () => {
+            cancelAnimationFrame(frame);
+            clearInterval(hiddenTimer);
+        };
     }, [engine, audibleLanes, selfId]);
 
     const togglePlay = useCallback(() => {

@@ -7,6 +7,7 @@
 import { showToast } from "@webpack/common";
 
 import { Native } from "./ipc";
+import { setPlayback } from "./playback";
 import type { SoundboardPlay } from "./timeline";
 
 // Used until the real length of a sound is known
@@ -32,27 +33,25 @@ export function soundDuration(soundId: string) {
     return duration;
 }
 
-let playing: HTMLAudioElement | null = null;
+let stopPlaying = () => { };
 
 // Plays the clean original file. It runs inside Discord, so the recorder is told to leave it out like viewer playback
 export function playSound(play: SoundboardPlay) {
-    playing?.pause();
+    stopPlaying();
     const audio = new Audio(soundUrl(play.soundId));
     audio.volume = Math.min(1, Math.max(0, play.volume));
-    // pause arrives late for a sound replaced by a new one, so only the current sound may end the recording gap
-    const done = () => {
-        if (playing !== audio) return;
-        playing = null;
-        Native.setViewerPlayback(false);
-    };
+    const done = () => setPlayback(audio, false);
     audio.onended = done;
     audio.onpause = done;
     audio.onerror = () => {
         done();
         showToast({ text: "This sound is no longer available on Discord", variant: "critical" });
     };
-    playing = audio;
-    Native.setViewerPlayback(true);
+    stopPlaying = () => {
+        audio.pause();
+        done();
+    };
+    setPlayback(audio, true);
     audio.play().catch(done);
 }
 

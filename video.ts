@@ -444,7 +444,8 @@ function frameTimes(lanes: Lane[], rooms: Room[], chat: ChatMessage[], motion: n
     const times = new Set<number>([startMs]);
     const add = (t: number) => {
         if (t < startMs || t >= endMs) return;
-        times.add(startMs + Math.round((t - startMs) / stepMs) * stepMs);
+        // Never before the change itself, which would draw how it was before
+        times.add(startMs + Math.ceil((t - startMs) / stepMs) * stepMs);
     };
 
     for (let t = Math.ceil(startMs / 1000) * 1000; t < endMs; t += 1000) add(t);
@@ -1214,7 +1215,7 @@ export async function exportVideo(options: ExportOptions): Promise<ExportResult>
         ?? Math.max(MIN_AUDIO_BITRATE, Math.min(AUTO_AUDIO_MAX, Math.floor(((budgetBytes * (1 - OVERHEAD)) - videoBytes) * 8 / seconds)));
 
     onProgress("Mixing audio", 0.72);
-    const pcm = mixForExport(options);
+    const mixer = mixForExport(options);
 
     const audioConfig: AudioEncoderConfig = { codec: "opus", sampleRate: SAMPLE_RATE, numberOfChannels: 1, bitrate: audioBitrate };
     if (!(await AudioEncoder.isConfigSupported(audioConfig)).supported) throw new Error("This Discord version cannot encode Opus audio");
@@ -1232,12 +1233,12 @@ export async function exportVideo(options: ExportOptions): Promise<ExportResult>
     });
     audioEncoder.configure(audioConfig);
 
-    for (let offset = 0; offset < pcm.length; offset += SAMPLE_RATE) {
+    for (let offset = 0; offset < mixer.frames; offset += SAMPLE_RATE) {
         if (signal.aborted || encoderError) break;
-        const slice = pcm.slice(offset, Math.min(pcm.length, offset + SAMPLE_RATE));
+        const slice = mixer.next(Math.min(mixer.frames - offset, SAMPLE_RATE));
         audioEncoder.encode(new AudioData({ format: "f32", sampleRate: SAMPLE_RATE, numberOfFrames: slice.length, numberOfChannels: 1, timestamp: offset / SAMPLE_RATE * 1_000_000, data: slice }));
         if ((offset / SAMPLE_RATE) % 20 === 0) {
-            onProgress("Encoding audio", 0.75 + (offset / pcm.length) * 0.22);
+            onProgress("Encoding audio", 0.75 + (offset / mixer.frames) * 0.22);
             await new Promise(r => setTimeout(r, 0));
         }
     }
@@ -1273,11 +1274,12 @@ function defaultOpusHead() {
     return head;
 }
 
-// Applies the viewer's volumes to the exported range. Segments are swept in order, so this stays linear in the audio length
+// Applies the viewer's volumes to the exported range, one piece after the other, as an hour of finished audio would take most of a gigabyte.
+// Segments are swept in order, so this stays linear in the audio length
 function mixForExport({ meta, mix, you, lanes, startMs, endMs, volumes, otherSounds, soundDurations }: ExportOptions) {
     const from = Math.round(startMs * SAMPLE_RATE / 1000);
     const to = Math.min(mix.length, Math.round(endMs * SAMPLE_RATE / 1000));
-    const out = new Float32Array(Math.max(0, to - from));
+    let position = from;
 
     // Each person's voice and their screen share audio are separate sources with their own volume
     const widen = (segments: Segment[]) => segments.map(s => ({ start: s.start - 250, end: s.end + 300 }));
@@ -1291,23 +1293,29 @@ function mixForExport({ meta, mix, you, lanes, startMs, endMs, volumes, otherSou
     const youVolume = self ? (volumes[self.participant.id] ?? 100) / 100 : 1;
     const otherVolume = otherSounds / 100;
 
-    for (let block = from; block < to; block += GAIN_BLOCK) {
-        const ms = block * 1000 / SAMPLE_RATE;
-        let othersGain = Infinity;
-        for (const s of speech) {
-            while (s.index < s.segments.length && s.segments[s.index].end <= ms) s.index++;
-            const current = s.segments[s.index];
-            if (current && current.start <= ms) othersGain = Math.min(othersGain, s.volume);
-        }
-        if (othersGain === Infinity) othersGain = otherVolume;
+    const next = (frames: number) => {
+        const start = position;
+        const stop = position = start + frames;
+        const out = new Float32Array(frames);
+        for (let block = start; block < stop; block += GAIN_BLOCK) {
+            const ms = block * 1000 / SAMPLE_RATE;
+            let othersGain = Infinity;
+            for (const s of speech) {
+                while (s.index < s.segments.length && s.segments[s.index].end <= ms) s.index++;
+                const current = s.segments[s.index];
+                if (current && current.start <= ms) othersGain = Math.min(othersGain, s.volume);
+            }
+            if (othersGain === Infinity) othersGain = otherVolume;
 
-        const end = Math.min(to, block + GAIN_BLOCK);
-        for (let i = block; i < end; i++) {
-            const mine = you ? you[i] : 0;
-            const others = mix[i] - Math.round(mine * meta.micGain);
-            const value = (others * othersGain + mine * youVolume) / 32768;
-            out[i - from] = value > 1 ? 1 : value < -1 ? -1 : value;
+            const end = Math.min(stop, block + GAIN_BLOCK);
+            for (let i = block; i < end; i++) {
+                const mine = you ? you[i] : 0;
+                const others = mix[i] - Math.round(mine * meta.micGain);
+                const value = (others * othersGain + mine * youVolume) / 32768;
+                out[i - start] = value > 1 ? 1 : value < -1 ? -1 : value;
+            }
         }
-    }
-    return out;
+        return out;
+    };
+    return { frames: Math.max(0, to - from), next };
 }

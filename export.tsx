@@ -12,6 +12,7 @@ import { ModalCloseButton, ModalContent, ModalHeader, ModalRoot, ModalSize, open
 import { showToast, useEffect, useMemo, useRef, UserStore, useState } from "@webpack/common";
 
 import { Native } from "./ipc";
+import { setPlayback } from "./playback";
 import { openSendPicker, sendToVoiceChat } from "./send";
 import { formatTime, Lane } from "./timeline";
 import type { ReplayMeta } from "./types";
@@ -85,7 +86,7 @@ export interface ExportRequest {
 type Phase =
     | { kind: "idle"; }
     | { kind: "working"; stage: string; fraction: number; }
-    | { kind: "done"; file: File; url: string; audioBitrate: number; quality: QualityChoice; savedPath: string | null; }
+    | { kind: "done"; file: File; url: string; audioBitrate: number; quality: QualityChoice; clip: string; savedPath: string | null; }
     | { kind: "error"; message: string; };
 
 // Accepts "m:ss", "h:mm:ss" or plain seconds
@@ -131,8 +132,13 @@ function ExportModal({ modalProps, request }: { modalProps: any; request: Export
 
     // Closing the dialog stops a running export
     useEffect(() => () => abort.current?.abort(), []);
+    const previewOwner = abort;
     const previewUrl = phase.kind === "done" ? phase.url : null;
-    useEffect(() => () => { if (previewUrl) URL.revokeObjectURL(previewUrl); }, [previewUrl]);
+    useEffect(() => () => {
+        if (!previewUrl) return;
+        URL.revokeObjectURL(previewUrl);
+        setPlayback(previewOwner, false);
+    }, [previewUrl]);
 
     const create = async () => {
         if (!rangeValid) return;
@@ -151,8 +157,10 @@ function ExportModal({ modalProps, request }: { modalProps: any; request: Export
                 onProgress: (stage, fraction) => setPhase({ kind: "working", stage, fraction })
             });
             // Ids can start with their day folder, which a file name can't hold
-            const file = new File([result.blob], `${meta.id.split("/").pop()}.webm`, { type: "video/webm" });
-            setPhase({ kind: "done", file, url: URL.createObjectURL(result.blob), audioBitrate: result.audioBitrate, quality: choice, savedPath: null });
+            const isWhole = startMs === 0 && endMs! >= Math.floor(meta.durationMs / 1000) * 1000;
+            const clip = isWhole ? "" : `${formatTime(startMs!)} to ${formatTime(endMs!)}`.replaceAll(":", "-");
+            const file = new File([result.blob], `${meta.id.split("/").pop()}${clip && ` [${clip}]`}.webm`, { type: "video/webm" });
+            setPhase({ kind: "done", file, url: URL.createObjectURL(result.blob), audioBitrate: result.audioBitrate, quality: choice, clip, savedPath: null });
         } catch (e) {
             if (controller.signal.aborted) setPhase({ kind: "idle" });
             else setPhase({ kind: "error", message: e instanceof Error ? e.message : String(e) });
@@ -161,7 +169,7 @@ function ExportModal({ modalProps, request }: { modalProps: any; request: Export
 
     const save = async () => {
         if (phase.kind !== "done") return;
-        const path = await Native.saveVideo(meta.id, new Uint8Array(await phase.file.arrayBuffer()));
+        const path = await Native.saveVideo(meta.id, phase.clip, new Uint8Array(await phase.file.arrayBuffer()));
         setPhase({ ...phase, savedPath: path });
         showToast({ text: "Video saved next to the replay", variant: "success" });
     };
@@ -229,7 +237,7 @@ function ExportModal({ modalProps, request }: { modalProps: any; request: Export
                 {phase.kind === "done" && (() => {
                     const tooBig = phase.file.size > limitMb * MB * BUDGET_SHARE;
                     return <>
-                        <video className={cl("export-preview")} src={phase.url} controls />
+                        <video className={cl("export-preview")} src={phase.url} controls onPlay={() => setPlayback(previewOwner, true)} onPause={() => setPlayback(previewOwner, false)} onEnded={() => setPlayback(previewOwner, false)} />
                         <div className={cl("export-stage")}>
                             {phase.quality.height}p · {phase.quality.fps} fps · {(phase.file.size / MB).toFixed(1)} MB · audio {Math.round(phase.audioBitrate / 1000)} kbps
                             {phase.savedPath && <> · saved</>}
@@ -241,7 +249,7 @@ function ExportModal({ modalProps, request }: { modalProps: any; request: Export
                         )}
                         <div className={cl("export-actions")}>
                             {phase.savedPath
-                                ? <Button variant="secondary" onClick={() => Native.showVideo(meta.id)}>Show File</Button>
+                                ? <Button variant="secondary" onClick={() => Native.showVideo()}>Show File</Button>
                                 : <Button variant="secondary" onClick={save}>Save File</Button>}
                             <Button variant="secondary" onClick={() => setPhase({ kind: "idle" })}>Change Quality</Button>
                             {lastRoom?.channelId && (
