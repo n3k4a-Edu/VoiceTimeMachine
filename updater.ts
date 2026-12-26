@@ -14,7 +14,7 @@ import { promisify } from "util";
 
 import type { UpdateInfo } from "./types";
 
-const VERSION = "1.1.0";
+const VERSION = "1.1.1";
 const REPO = "n3k4a-Edu/VoiceTimeMachine";
 export const RELEASES_URL = `https://github.com/${REPO}/releases/latest`;
 

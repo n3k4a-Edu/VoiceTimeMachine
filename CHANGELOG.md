@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.1.1
+
+- Looks for a new version every few hours and when you open the menu. Until now it only looked when Discord started, so with Discord open all day you did not see it
+- Recovered audio that is completely silent is no longer offered forever
+- On Discord Phoenix, it also tells you about new versions
+
 ## 1.1.0
 
 - Works in Discord PTB and Canary, which was tested in both. N3kCord 1.15.23-n3k.3 or newer can install it there too
