@@ -18,6 +18,7 @@ import { openExportModal } from "./export";
 import { ChatIcon, DeafenIcon, FolderIcon, JoinIcon, LeaveIcon, MicOffIcon, PauseIcon, PlayIcon, TrashIcon, VideoIcon, VoiceChannelIcon, VolumeIcon, VolumeOffIcon } from "./icons";
 import { LiveIdentity, useLiveIdentity } from "./identity";
 import { Native } from "./ipc";
+import { decodeOpus } from "./opus";
 import { DEFAULT_SOUND_MS, downloadSound, emojiUrl, playSound, soundDuration } from "./soundboard";
 import { buildChat, buildLanes, ChatMessage, formatDate, formatTime, intersect, isInside, isListenerOnly, Lane, MEDIA_KEY, mediaSegments, mergeSegments, padSegments, pickTickStep, plainText, screenKey, Segment, SOUNDBOARD_KEY, SoundboardPlay, soundboardSegments, subtract } from "./timeline";
 import type { ReplayMeta, ReplaySummary, Room } from "./types";
@@ -83,6 +84,17 @@ const toInt16 = (bytes: Uint8Array) => {
     const aligned = bytes.byteOffset % 2 ? bytes.slice() : bytes;
     return new Int16Array(aligned.buffer, aligned.byteOffset, aligned.byteLength >> 1);
 };
+
+async function loadReplay(id: string): Promise<LoadedReplay> {
+    const replay = await Native.readReplay(id);
+    const { meta } = replay;
+    if (!replay.compressed) return { meta, mix: toInt16(replay.mix), you: replay.you && toInt16(replay.you) };
+
+    const [others, you] = await Promise.all([decodeOpus(replay.others), replay.you && decodeOpus(replay.you)]);
+    // Everything after this works with the mix, so your voice goes back in. Values too loud for 16 bits are cut off, as when it was recorded
+    if (you) for (let i = 0; i < others.length; i++) others[i] = Math.max(-32768, Math.min(32767, others[i] + Math.round(you[i] * meta.micGain)));
+    return { meta, mix: others, you };
+}
 
 // The mix contains your own voice, so "Others" is the mix minus your track. That keeps disk usage at two files per replay
 function createEngine({ meta, mix, you }: LoadedReplay): Engine {
@@ -926,8 +938,8 @@ function ReplayLoader({ id, onDeleted, onShowPerson }: { id: string; onDeleted()
 
     useEffect(() => {
         let cancelled = false;
-        Native.readReplay(id)
-            .then(({ meta, mix, you }) => !cancelled && setData({ meta, mix: toInt16(mix), you: you ? toInt16(you) : null }))
+        loadReplay(id)
+            .then(replay => !cancelled && setData(replay))
             .catch(e => !cancelled && setError(e instanceof Error ? e.message : String(e)));
         return () => { cancelled = true; };
     }, [id]);

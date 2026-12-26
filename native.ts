@@ -9,13 +9,13 @@ import { createHash } from "crypto";
 import { app, BrowserWindow, dialog, globalShortcut, IpcMainInvokeEvent, Notification, shell } from "electron";
 import addonBase64 from "file://voice_capture.node?base64";
 import { existsSync, mkdirSync, writeFileSync } from "fs";
-import { mkdir, readdir, readFile, rm, rmdir, writeFile } from "fs/promises";
+import { mkdir, open, readdir, readFile, rename, rm, rmdir, stat, writeFile } from "fs/promises";
 import { basename, join } from "path";
 
-import { bufferedMs, Chunk, createBufferState, DATA_FOLDER, dayFolder, lastRecordedEnd, recordedMsBetween, replayPaths, saveState, trimState, WAV_HEADER_SIZE } from "./buffer";
+import { audioFile, bufferedMs, Chunk, createBufferState, DATA_FOLDER, dayFolder, lastRecordedEnd, readMeta, recordedMsBetween, replayPaths, saveState, trimState, WAV_HEADER_SIZE } from "./buffer";
 import { clearSpool, deleteRecovery, findRecovery, flushSpool, loadRecovery, spoolChunk, spoolEvents } from "./spool";
 import { target } from "./target";
-import type { Participant, RecoveryInfo, ReplayConfig, ReplayEvent, ReplayMeta, ReplayStatus, ReplaySummary, Room, SaveResult } from "./types";
+import type { AudioTrack, CompressJob, Participant, RecoveryInfo, ReplayConfig, ReplayEvent, ReplayStatus, ReplaySummary, Room, SaveResult } from "./types";
 import { findUpdate, pullAndBuild, RELEASES_URL } from "./updater";
 
 const POLL_INTERVAL_MS = 250;
@@ -26,6 +26,8 @@ const AUTO_SAVE_MIN_FINAL_MS = 5_000;
 // Automatic saving keeps one file per period (an hour by default). New audio is added to its end this often,
 // so little is lost if Discord closes, without the buffer having to hold the whole period
 const AUTO_FLUSH_MS = 5 * 60_000;
+// Leaves time for the last part of a period, which is written a moment after the period ends
+const COMPRESS_DELAY_MS = 2 * 60_000;
 const DAY_FOLDER = /^\d{4}-\d{2}-\d{2}$/;
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -157,7 +159,7 @@ async function findPeriodFile(boundary: number, from: number) {
     for (const name of await readdir(join(folder, DATA_FOLDER, day)).catch(() => [] as string[])) {
         const id = `${day}/${name}`;
         try {
-            const meta: ReplayMeta = JSON.parse(await readFile(replayPaths(folder, id).meta, "utf8"));
+            const meta = await readMeta(replayPaths(folder, id));
             if (!meta.auto || meta.recovered || meta.createdAt > from) continue;
             // Another Discord or account may still write to its own file
             if (meta.client !== config.client || meta.selfId !== config.selfId || !isReplayThere(id)) continue;
@@ -185,7 +187,7 @@ async function runAutoSave(final: boolean) {
 
         if (pending > 0) {
             appendTo ??= await findPeriodFile(boundary, from);
-            const result = await saveState(live, { config, folder: replayFolder(), participants, endMs: partEnd, fromMs: autoSavedUntil, auto: true, appendTo });
+            const result = await saveState(live, { config, folder: replayFolder(), participants, endMs: partEnd, fromMs: autoSavedUntil, auto: true, appendTo, compressAfter: config.compress ? boundary : undefined });
             // A failed write is retried at the next check. Silent or empty parts are skipped for good
             if (!result.ok && !result.code) {
                 lastAutoSaveError = result.error;
@@ -233,6 +235,7 @@ async function replayIds(folder: string) {
 async function removeReplayFiles(folder: string, id: string) {
     const paths = replayPaths(folder, id);
     await rm(paths.wav, { force: true });
+    await rm(paths.ogg.mix, { force: true });
     await rm(videoPath(id), { force: true });
     await rm(paths.data, { recursive: true, force: true });
     // An emptied day folder goes too
@@ -251,7 +254,7 @@ export async function cleanupAutoSaves(_?: IpcMainInvokeEvent) {
     const cutoff = Date.now() - config.autoDeleteDays * DAY_MS;
     for (const id of await replayIds(folder)) {
         try {
-            const meta: ReplayMeta = JSON.parse(await readFile(replayPaths(folder, id).meta, "utf8"));
+            const meta = await readMeta(replayPaths(folder, id));
             if (!meta.auto || meta.createdAt >= cutoff || id === autoFile?.id) continue;
             await removeReplayFiles(folder, id);
         } catch { }
@@ -402,7 +405,8 @@ export async function saveRecovery(_: IpcMainInvokeEvent, auto = false): Promise
             endMs: loaded.endMs,
             fromMs: loaded.autoSavedUntil,
             recovered: true,
-            auto
+            auto,
+            compressAfter: auto && config.compress ? Date.now() : undefined
         });
         // Silent or very short audio can never be saved, so it would be offered forever
         const isWorthless = !result.ok && result.code != null;
@@ -431,8 +435,8 @@ export async function listReplays(_: IpcMainInvokeEvent): Promise<ReplaySummary[
     const summaries = await Promise.all(ids.map(async id => {
         try {
             const paths = replayPaths(folder, id);
-            if (!existsSync(paths.wav)) return null;
-            const meta: ReplayMeta = JSON.parse(await readFile(paths.meta, "utf8"));
+            if (!audioFile(paths)) return null;
+            const meta = await readMeta(paths);
             const rooms: Partial<Room>[] = meta.rooms?.length ? meta.rooms : [{ guildName: meta.guildName, channelName: meta.channelName }];
             const guilds: ReplaySummary["guilds"] = [];
             for (const room of rooms) {
@@ -480,15 +484,92 @@ export async function listReplays(_: IpcMainInvokeEvent): Promise<ReplaySummary[
 
 export async function readReplay(_: IpcMainInvokeEvent, id: string) {
     const paths = replayPaths(replayFolder(), id);
-    const meta: ReplayMeta = JSON.parse(await readFile(paths.meta, "utf8"));
+    const meta = await readMeta(paths);
+    if (!existsSync(paths.wav)) {
+        const { mix, others, you } = paths.ogg;
+        const hasYou = meta.hasYou && existsSync(others) && existsSync(you);
+        return { meta, compressed: true as const, others: new Uint8Array(await readFile(hasYou ? others : mix)), you: hasYou ? new Uint8Array(await readFile(you)) : null };
+    }
+
     const mixWav = await readFile(paths.wav);
     const youWav = meta.hasYou && existsSync(paths.you) ? await readFile(paths.you) : null;
 
     return {
         meta,
+        compressed: false as const,
         mix: new Uint8Array(mixWav.buffer, mixWav.byteOffset + WAV_HEADER_SIZE, mixWav.byteLength - WAV_HEADER_SIZE),
         you: youWav && new Uint8Array(youWav.buffer, youWav.byteOffset + WAV_HEADER_SIZE, youWav.byteLength - WAV_HEADER_SIZE)
     };
+}
+
+// Replays that never get compressed, so their data is not read again at every check
+const keptAsWav = new Set<string>();
+
+// The renderer has the Opus encoder, so it asks for work, reads the audio in blocks and hands the finished files back
+export async function nextToCompress(_: IpcMainInvokeEvent, skip: string[]): Promise<CompressJob | null> {
+    if (!config.compress) return null;
+
+    const folder = replayFolder();
+    for (const id of await replayIds(folder)) {
+        const paths = replayPaths(folder, id);
+        if (skip.includes(id) || keptAsWav.has(paths.wav) || id === autoFile?.id || !existsSync(paths.wav)) continue;
+        try {
+            const { compressAfter, createdAt, hasYou } = await readMeta(paths);
+            if (compressAfter == null) keptAsWav.add(paths.wav);
+            else if (Date.now() > compressAfter + COMPRESS_DELAY_MS) return { id, createdAt, hasYou: hasYou && existsSync(paths.you), frames: await wavFrames(paths.wav) };
+        } catch { }
+    }
+    return null;
+}
+
+const wavFrames = async (path: string) => Math.floor(((await stat(path)).size - WAV_HEADER_SIZE) / 2);
+
+async function readWavBlock(path: string, offset: number, frames: number) {
+    const block = new Int16Array(frames);
+    const handle = await open(path, "r");
+    try {
+        await handle.read(new Uint8Array(block.buffer), 0, frames * 2, WAV_HEADER_SIZE + offset * 2);
+    } finally {
+        await handle.close();
+    }
+    return block;
+}
+
+export async function readTrack(_: IpcMainInvokeEvent, id: string, track: AudioTrack, offset: number, frames: number) {
+    const paths = replayPaths(replayFolder(), id);
+    const block = await readWavBlock(track === "you" ? paths.you : paths.wav, offset, frames);
+    if (track === "others") {
+        const { micGain } = await readMeta(paths);
+        const you = await readWavBlock(paths.you, offset, frames);
+        // The same subtraction as in the viewer. A mix that was cut off at full volume can land outside of 16 bits
+        for (let i = 0; i < frames; i++) block[i] = Math.max(-32768, Math.min(32767, block[i] - Math.round(you[i] * micGain)));
+    }
+    return new Uint8Array(block.buffer);
+}
+
+export async function storeCompressed(_: IpcMainInvokeEvent, { id, createdAt, frames, hasYou }: CompressJob, tracks: Partial<Record<AudioTrack, Uint8Array>>) {
+    const paths = replayPaths(replayFolder(), id);
+    const wanted: AudioTrack[] = hasYou ? ["others", "you", "mix"] : ["mix"];
+    const temporary = (track: AudioTrack) => join(paths.data, `${track}-${process.pid}.tmp`);
+
+    try {
+        for (const track of wanted) {
+            const data = tracks[track];
+            if (!data?.length) throw new Error(`The ${track} track is missing`);
+            await writeFile(temporary(track), data);
+            if (!(await readFile(temporary(track))).equals(data)) throw new Error("The compressed file was not written correctly");
+        }
+        // It was deleted, or another Discord added to it
+        if (!existsSync(paths.wav) || (await readMeta(paths)).createdAt !== createdAt || await wavFrames(paths.wav) !== frames) return false;
+
+        // The WAV files go last, so there is a complete recording at every moment
+        for (const track of wanted) await rename(temporary(track), paths.ogg[track]);
+        await rm(paths.wav);
+        await rm(paths.you, { force: true });
+        return true;
+    } finally {
+        for (const track of wanted) await rm(temporary(track), { force: true });
+    }
 }
 
 // Exported videos sit next to the replay's WAV with the same name
@@ -523,8 +604,8 @@ export async function deleteReplay(_: IpcMainInvokeEvent, id: string) {
 }
 
 export function showReplay(_: IpcMainInvokeEvent, id: string) {
-    const { wav } = replayPaths(replayFolder(), id);
-    if (existsSync(wav)) shell.showItemInFolder(wav);
+    const file = audioFile(replayPaths(replayFolder(), id));
+    if (file) shell.showItemInFolder(file);
 }
 
 export function setHotkey(_: IpcMainInvokeEvent, accelerator: string) {

@@ -18,6 +18,7 @@ import type { MouseEvent } from "react";
 
 import { onMessageCreate, onMessageDelete, onMessageUpdate, onReaction, onTyping, RawEmoji, RawMessage } from "./chat";
 import { blobToDataUrl, onSoundboard, onSpeaking, onStreamWatch, onVoiceStateUpdates, setEventChannel, SoundboardEffect, startEvents, stopEvents } from "./events";
+import { startCompressing, stopCompressing } from "./compress";
 import { ClockIcon, FileIcon, FolderIcon, ReplayIcon, SaveIcon, SettingsIcon, TrashIcon } from "./icons";
 import { Native } from "./ipc";
 import { startMediaWatch, stopMediaWatch } from "./media";
@@ -97,6 +98,12 @@ const settings = definePluginSettings({
             pushConfig();
             Native.cleanupAutoSaves();
         }
+    },
+    compress: {
+        type: OptionType.BOOLEAN,
+        description: "Make automatic saves about 5 to 10 times smaller once their file is complete, by turning them from WAV into Opus (.ogg). Replays you save yourself stay WAV",
+        default: true,
+        onChange: pushConfig
     },
     hotkey: {
         type: OptionType.STRING,
@@ -182,7 +189,7 @@ function getChannelNames() {
 }
 
 function pushConfig() {
-    const { duration, saveFolder, trimSilence, micVolume, autoSave, autoDelete } = settings.store;
+    const { duration, saveFolder, trimSilence, micVolume, autoSave, autoDelete, compress } = settings.store;
     Native.configure({
         maxSeconds: duration,
         saveFolder,
@@ -190,6 +197,7 @@ function pushConfig() {
         micVolume,
         autoSaveMinutes: autoSave,
         autoDeleteDays: autoDelete,
+        compress,
         selfId: UserStore.getCurrentUser()?.id ?? "",
         ...getChannelNames()
     });
@@ -335,7 +343,7 @@ function FolderSetting() {
 
     return (
         <div>
-            <Paragraph>Replays are saved as WAV files to <b>{saveFolder || defaultFolder}</b></Paragraph>
+            <Paragraph>Replays are saved to <b>{saveFolder || defaultFolder}</b></Paragraph>
             <div style={{ display: "flex", flexWrap: "wrap", gap: 8, marginTop: 8 }}>
                 <Button size="small" onClick={() => openReplayViewer()}>
                     Open Replay Viewer
@@ -570,6 +578,7 @@ const plugin = definePlugin({
         syncCapture();
         statusTimer = setInterval(refreshStatus, 1000);
         announceRecovery().then(() => Native.cleanupAutoSaves());
+        startCompressing();
         checkUpdate();
         updateTimer = setInterval(checkUpdate, UPDATE_CHECK_MS);
     },
@@ -580,6 +589,7 @@ const plugin = definePlugin({
         statusTimer = null;
         if (updateTimer) clearInterval(updateTimer);
         updateTimer = null;
+        stopCompressing();
         stopMic();
         stopMediaWatch();
         stopEvents();

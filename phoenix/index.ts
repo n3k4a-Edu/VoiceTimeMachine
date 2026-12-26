@@ -9,7 +9,7 @@ import { shell } from "electron";
 import { readFile, writeFile } from "fs/promises";
 import { join } from "path";
 
-import { replayPaths } from "../buffer";
+import { audioFile, replayPaths } from "../buffer";
 import { checkRecovery, checkUpdate, configure, discardRecovery, getDefaultFolder, getStatus, listReplays, openFolder, save, saveRecovery, setHotkey, shutdown, start as startRecorder, stop as stopRecorder } from "../native";
 import { target } from "../target";
 import type { ReplayMeta, SaveResult } from "../types";
@@ -308,7 +308,7 @@ export default definePhoenixPlugin({
                 if (!replay) return "There is no such replay. `.replays` lists them.";
                 const paths = replayPaths(context.settings.saveFolder.trim() || getDefaultFolder(), replay.id), file = join(paths.data, "replay.html");
                 const meta: ReplayMeta = JSON.parse(await readFile(paths.meta, "utf8"));
-                await writeFile(file, createPage(meta, paths.wav));
+                await writeFile(file, createPage(meta, audioFile(paths) ?? paths.wav));
                 const problem = await shell.openPath(file);
                 return problem ? `It could not be opened: ${problem}` : "It is open in your browser.";
             }

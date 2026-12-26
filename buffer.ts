@@ -208,8 +208,21 @@ export function replayPaths(folder: string, id: string) {
     const name = id.split("/").pop() ?? "";
     if (!REPLAY_ID.test(id) || !name || name.startsWith(".")) throw new Error("Invalid replay id");
     const data = join(folder, DATA_FOLDER, id);
-    return { wav: join(folder, `${id}.wav`), data, meta: join(data, "meta.json"), you: join(data, "you.wav") };
+    return {
+        wav: join(folder, `${id}.wav`), data, meta: join(data, "meta.json"), you: join(data, "you.wav"),
+        // What takes the place of the WAV files once the replay is compressed
+        ogg: { mix: join(folder, `${id}.ogg`), others: join(data, "others.ogg"), you: join(data, "you.ogg") }
+    };
 }
+
+export type ReplayPaths = ReturnType<typeof replayPaths>;
+
+// While a replay is being compressed both files exist for a moment, and the WAV one is complete
+export function audioFile({ wav, ogg }: ReplayPaths) {
+    return [wav, ogg.mix].find(existsSync) ?? null;
+}
+
+export const readMeta = async (paths: ReplayPaths): Promise<ReplayMeta> => JSON.parse(await readFile(paths.meta, "utf8"));
 
 export interface SaveOptions {
     config: ReplayConfig;
@@ -224,6 +237,7 @@ export interface SaveOptions {
     auto?: boolean;
     // An automatic replay still growing: the part is added to its end instead of becoming a new replay
     appendTo?: string;
+    compressAfter?: number;
 }
 
 // "empty", "short" and "silent" mean there was nothing worth saving, anything else is a real failure
@@ -231,7 +245,7 @@ export type SaveOutput =
     | { ok: true; replayId: string; path: string; seconds: number; }
     | { ok: false; error: string; code?: "empty" | "short" | "silent"; };
 
-export async function saveState(state: BufferState, { config, folder, participants, endMs, fromMs: windowStart = -Infinity, seconds, recovered, auto, appendTo }: SaveOptions): Promise<SaveOutput> {
+export async function saveState(state: BufferState, { config, folder, participants, endMs, fromMs: windowStart = -Infinity, seconds, recovered, auto, appendTo, compressAfter }: SaveOptions): Promise<SaveOutput> {
     const ranges = closeRanges(state.recorded, endMs)
         .map(r => ({ start: Math.max(r.start, windowStart), end: Math.min(r.end, endMs) }))
         .filter(r => r.end > r.start);
@@ -279,7 +293,8 @@ export async function saveState(state: BufferState, { config, folder, participan
         offset += pieceFrames[i];
     });
 
-    const micGain = config.micVolume / 100;
+    // A growing replay has one mic volume, since your voice is later taken out of the whole mix with it
+    const micGain = appendTo ? (await readMeta(replayPaths(folder, appendTo))).micGain : config.micVolume / 100;
     const mixed = mix(loopback, mic, micGain);
 
     // A growing automatic replay keeps its silences so its clock stays right, and keeps its tail for the next part.
@@ -382,7 +397,8 @@ export async function saveState(state: BufferState, { config, folder, participan
         // and gaps at the very start or end only touch audio that silence trimming removed
         gaps: partGaps,
         recovered,
-        auto
+        auto,
+        compressAfter
     };
 
     await writeFile(paths.wav, encodeWav(mixed.subarray(from, to)), { flag: "wx" });
@@ -434,7 +450,7 @@ async function writeSilence(path: string, ms: number) {
 // Adds a part to the end of a growing automatic replay: its audio after the audio, its events shifted by the length already there
 async function appendPart(folder: string, id: string, part: Part): Promise<SaveOutput> {
     const paths = replayPaths(folder, id);
-    const meta: ReplayMeta = JSON.parse(await readFile(paths.meta, "utf8"));
+    const meta = await readMeta(paths);
     const offset = meta.durationMs;
     // Clock time the replay's audio reached so far, before this part moves it on
     const previousEnd = meta.createdAt;

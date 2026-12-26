@@ -67,7 +67,7 @@ function linesOf({ events, participants }: ReplayMeta) {
 const escape = (text: string) => text.replace(/[&<>"']/g, char => `&#${char.charCodeAt(0)};`);
 
 /** A page with the sound, who was in the call when, and the chat. It works without Discord and N3kCord. */
-export function createPage(meta: ReplayMeta, wav: string) {
+export function createPage(meta: ReplayMeta, sound: string) {
     const rooms = (meta.rooms?.length ? meta.rooms : [meta]).map(({ guildName, channelName }) => [guildName, channelName].filter(Boolean).join(" - ")), title = rooms.join(", ");
     const people = meta.participants.map(({ id, name, avatar }) => ({
         name, avatar, parts: partsOf(meta.events, id, meta.durationMs),
@@ -75,7 +75,7 @@ export function createPage(meta: ReplayMeta, wav: string) {
     })).filter(({ parts, sounds }) => parts.length || sounds.length);
     const data = JSON.stringify({ replay: { durationMs: meta.durationMs, people }, lines: linesOf(meta) }).replace(/</g, "\\u003c");
     return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; media-src file:; style-src 'unsafe-inline'; script-src 'unsafe-inline'"><title>${escape(title)}</title><style>${STYLE}</style></head><body>
-<h1>${escape(title)}</h1><p>${escape(new Date(meta.startedAt).toLocaleString())}</p><audio controls src="${escape(pathToFileURL(wav).href)}"></audio>
+<h1>${escape(title)}</h1><p>${escape(new Date(meta.startedAt).toLocaleString())}</p><audio controls src="${escape(pathToFileURL(sound).href)}"></audio>
 <div id="lanes"></div><div class="key"><span><i style="background: #23a55a"></i>In the call</span><span><i style="background: #4e5058"></i>Muted</span><span><i style="background: #f0b232"></i>Soundboard</span></div>
 <ol id="chat"></ol><script type="application/json" id="data">${data}</script><script>${SCRIPT}</script></body></html>`;
 }

@@ -104,6 +104,8 @@ export interface ReplayConfig {
     autoSaveMinutes: number;
     // 0 keeps automatic saves forever
     autoDeleteDays: number;
+    // Turn automatic saves into small Opus files once they are complete
+    compress?: boolean;
     // Set where it is not Discord Classic, so that two Discords never write to one file
     client?: "phoenix";
 }
@@ -132,7 +134,20 @@ export interface ReplayMeta {
     recovered?: boolean;
     // Saved by automatic saving rather than by hand. Only these are ever deleted automatically
     auto?: boolean;
+    // Clock time when nothing is added to this replay anymore, so it can be compressed. Missing when it stays a WAV file
+    compressAfter?: number;
 }
+
+// A finished replay whose WAV files wait to be compressed
+export interface CompressJob {
+    id: string;
+    createdAt: number;
+    frames: number;
+    hasYou: boolean;
+}
+
+// "others" is everyone but you. It is kept apart, since taking your voice out of a compressed mix would leave noise
+export type AudioTrack = "mix" | "others" | "you";
 
 export interface ReplaySummary {
     id: string;
