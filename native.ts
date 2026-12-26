@@ -14,6 +14,7 @@ import { basename, join } from "path";
 
 import { bufferedMs, Chunk, createBufferState, DATA_FOLDER, dayFolder, lastRecordedEnd, recordedMsBetween, replayPaths, saveState, trimState, WAV_HEADER_SIZE } from "./buffer";
 import { clearSpool, deleteRecovery, findRecovery, flushSpool, loadRecovery, spoolChunk, spoolEvents } from "./spool";
+import { target } from "./target";
 import type { Participant, RecoveryInfo, ReplayConfig, ReplayEvent, ReplayMeta, ReplayStatus, ReplaySummary, Room, SaveResult } from "./types";
 import { findUpdate, pullAndBuild, RELEASES_URL } from "./updater";
 
@@ -278,7 +279,7 @@ export async function start(_: IpcMainInvokeEvent): Promise<{ ok: boolean; fresh
     if (capturing) return { ok: true, fresh: false };
 
     try {
-        await loadAddon().open(process.pid);
+        await loadAddon().open(target.pid);
     } catch (e) {
         captureError = e instanceof Error ? e.message : String(e);
         return { ok: false, error: captureError };
