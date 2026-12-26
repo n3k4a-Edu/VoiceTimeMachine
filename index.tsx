@@ -29,6 +29,10 @@ import { openReplayViewer } from "./viewer";
 const PanelButton = findComponentByCodeLazy(".GREEN,positionKeyStemOverride:");
 const logger = new Logger("VoiceTimeMachine");
 
+// Discord can stay open for days, so starting is not enough
+const UPDATE_CHECK_MS = 3 * 60 * 60_000;
+// The menu looks again when the last check is older than this
+const UPDATE_STALE_MS = 10 * 60_000;
 const DURATIONS = [30, 60, 120, 300, 600, 900, 1800];
 
 const settings = definePluginSettings({
@@ -107,7 +111,7 @@ const settings = definePluginSettings({
     },
     checkUpdates: {
         type: OptionType.BOOLEAN,
-        description: "Look for a new version of this plugin on GitHub when Discord starts",
+        description: "Look for a new version of this plugin on GitHub when Discord starts, and every few hours",
         default: true
     },
     saveFolder: {
@@ -129,6 +133,8 @@ let statusTimer: ReturnType<typeof setInterval> | null = null;
 let lastSeenSaveId = -1;
 let lastAutoError: string | null = null;
 let update: UpdateInfo | null = null;
+let updateCheckedAt = 0;
+let updateTimer: ReturnType<typeof setInterval> | null = null;
 let updateState: "available" | "installing" | "installed" = "available";
 const statusListeners = new Set<() => void>();
 
@@ -277,7 +283,8 @@ async function saveReplay(seconds?: number) {
 }
 
 async function saveRecovered(auto = false) {
-    announceSave(await Native.saveRecovery(auto));
+    const result = await Native.saveRecovery(auto);
+    if (result) announceSave(result);
     refreshStatus();
 }
 
@@ -293,8 +300,11 @@ async function announceRecovery() {
 
 async function checkUpdate() {
     if (!settings.store.checkUpdates || updateState !== "available") return;
-    update = await Native.checkUpdate();
-    if (update) showToast({ text: `Voice Time Machine ${update.version} is out. Right click the replay button to update`, variant: "default", duration: 6000 });
+    updateCheckedAt = Date.now();
+    const found = await Native.checkUpdate();
+    if (!found || found.version === update?.version || updateState !== "available") return;
+    update = found;
+    showToast({ text: `Voice Time Machine ${update.version} is out. Right click the replay button to update`, variant: "default", duration: 6000 });
 }
 
 async function installUpdate() {
@@ -364,6 +374,11 @@ function PanelIcon() {
 }
 
 function ReplayMenu() {
+    const [, setVersion] = useState(update?.version);
+    useEffect(() => {
+        if (Date.now() - updateCheckedAt > UPDATE_STALE_MS) checkUpdate().then(() => setVersion(update?.version));
+    }, []);
+
     const maxSeconds = status?.maxSeconds ?? settings.store.duration;
     const buffered = Math.min(status?.bufferedSeconds ?? 0, maxSeconds);
     const lastReplayId = status?.lastSave?.ok ? status.lastSave.replayId : undefined;
@@ -556,12 +571,15 @@ const plugin = definePlugin({
         statusTimer = setInterval(refreshStatus, 1000);
         announceRecovery().then(() => Native.cleanupAutoSaves());
         checkUpdate();
+        updateTimer = setInterval(checkUpdate, UPDATE_CHECK_MS);
     },
 
     stop() {
         running = false;
         if (statusTimer) clearInterval(statusTimer);
         statusTimer = null;
+        if (updateTimer) clearInterval(updateTimer);
+        updateTimer = null;
         stopMic();
         stopMediaWatch();
         stopEvents();
