@@ -22,7 +22,7 @@ import { startCompressing, stopCompressing } from "./compress";
 import { ClockIcon, FileIcon, FolderIcon, ReplayIcon, SaveIcon, SettingsIcon, TrashIcon } from "./icons";
 import { Native } from "./ipc";
 import { startMediaWatch, stopMediaWatch } from "./media";
-import { startMic, stopMic } from "./mic";
+import { isMicOutdated, startMic, stopMic, watchMicDevices } from "./mic";
 import managedStyle from "./style.css?managed";
 import type { ReplayStatus, SaveResult, UpdateInfo } from "./types";
 import { openReplayViewer } from "./viewer";
@@ -141,6 +141,7 @@ let lastSeenSaveId = -1;
 let lastAutoError: string | null = null;
 let update: UpdateInfo | null = null;
 let updateCheckedAt = 0;
+let unwatchMic = () => { };
 let updateTimer: ReturnType<typeof setInterval> | null = null;
 let updateState: "available" | "installing" | "installed" = "available";
 const statusListeners = new Set<() => void>();
@@ -214,6 +215,17 @@ let syncQueue = Promise.resolve();
 function syncCapture() {
     syncQueue = syncQueue.then(syncCaptureNow).catch(e => logger.error("Failed to update capture", e));
     return syncQueue;
+}
+
+// Without this, your voice would be missing after a headset is unplugged or changed during a call
+function syncMic() {
+    syncQueue = syncQueue.then(async () => {
+        const isWanted = () => running && voiceChannelId && settings.store.includeMic;
+        // All of that can change while it looks
+        if (!isWanted() || !await isMicOutdated() || !isWanted()) return;
+        stopMic();
+        await startMic(Native.pushMic);
+    }).catch(e => logger.error("Failed to change the microphone", e));
 }
 
 async function syncCaptureNow() {
@@ -294,15 +306,20 @@ async function saveRecovered(auto = false) {
     const result = await Native.saveRecovery(auto);
     if (result) announceSave(result);
     refreshStatus();
+    return result;
 }
 
 async function announceRecovery() {
     pushConfig();
-    const info = await Native.checkRecovery();
+    let info = await Native.checkRecovery();
+    // With automatic saving on, nothing should depend on a click, so the leftover audio is saved right away.
+    // Several Discords can have been closed at once
+    while (info && settings.store.autoSave) {
+        const result = await saveRecovered(true);
+        if (result && !result.ok) return;
+        info = await Native.checkRecovery();
+    }
     if (!info) return;
-
-    // With automatic saving on, nothing should depend on a click, so the leftover audio is saved right away
-    if (settings.store.autoSave) return saveRecovered(true);
     showToast({ text: `Discord closed while recording. ${formatDuration(info.seconds)} recovered, right click the replay button to save it`, variant: "default", duration: 8000 });
 }
 
@@ -574,6 +591,7 @@ const plugin = definePlugin({
         voiceChannelId = SelectedChannelStore.getVoiceChannelId() ?? null;
         startEvents({ pushEvents: Native.pushEvents, pushParticipants: Native.pushParticipants });
         startMediaWatch();
+        unwatchMic = watchMicDevices(syncMic);
         applyHotkey();
         syncCapture();
         statusTimer = setInterval(refreshStatus, 1000);
@@ -590,6 +608,7 @@ const plugin = definePlugin({
         if (updateTimer) clearInterval(updateTimer);
         updateTimer = null;
         stopCompressing();
+        unwatchMic();
         stopMic();
         stopMediaWatch();
         stopEvents();

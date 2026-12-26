@@ -7,7 +7,7 @@
 import { ChannelStore, MessageStore, UserStore } from "@webpack/common";
 
 import { makePreview, sizedUrl } from "./chat";
-import { pushEvent, recordingChannel } from "./events";
+import { onRecordingChannelChange, pushEvent, recordingChannel } from "./events";
 import type { MediaInfo } from "./types";
 
 // Videos and audio files played from the voice channel's own chat come out of Discord, so their sound lands in the recording.
@@ -18,7 +18,14 @@ const MESSAGE_ID = /^chat-messages-(\d+)-(\d+)$/;
 
 const SWEEP_MS = 1000;
 
-const playing = new Map<HTMLMediaElement, string>();
+interface Play {
+    id: string;
+    // The start is only recorded once its picture has loaded
+    isRecorded: boolean;
+    endedAt: number | null;
+}
+
+const playing = new Map<HTMLMediaElement, Play>();
 let plays = 0;
 let sweepTimer: ReturnType<typeof setInterval> | null = null;
 
@@ -46,20 +53,35 @@ async function describe(el: HTMLMediaElement, channelId: string, messageId: stri
 async function update(el: HTMLMediaElement) {
     const userId = UserStore.getCurrentUser()?.id;
     if (!userId) return;
-    const playId = playing.get(el);
+    const play = playing.get(el);
 
-    if (audible(el) && !playId) {
+    if (audible(el) && !play) {
         const match = messageOf(el);
         if (!match || match[1] !== recordingChannel()) return;
-        const id = `${Date.now()}-${++plays}`;
-        playing.set(el, id);
         const t = Date.now();
-        pushEvent({ t, type: "media", userId, playId: id, on: true, info: await describe(el, match[1], match[2]) });
-    } else if (!audible(el) && playId) {
-        playing.delete(el);
-        pushEvent({ t: Date.now(), type: "media", userId, playId, on: false });
+        const started: Play = { id: `${t}-${++plays}`, isRecorded: false, endedAt: null };
+        playing.set(el, started);
+        const info = await describe(el, match[1], match[2]).catch(() => undefined);
+        // You left the channel while the picture loaded
+        if (match[1] !== recordingChannel()) return;
+        pushEvent({ t, type: "media", userId, playId: started.id, on: true, info });
+        started.isRecorded = true;
+        if (started.endedAt != null) pushEvent({ t: started.endedAt, type: "media", userId, playId: started.id, on: false });
+    } else if (!audible(el) && play) {
+        end(el, play, userId);
     }
 }
+
+function end(el: HTMLMediaElement, play: Play, userId: string) {
+    playing.delete(el);
+    play.endedAt = Date.now();
+    if (play.isRecorded) pushEvent({ t: play.endedAt, type: "media", userId, playId: play.id, on: false });
+}
+
+onRecordingChannelChange(() => {
+    const userId = UserStore.getCurrentUser()?.id;
+    if (userId) for (const [el, play] of [...playing]) end(el, play, userId);
+});
 
 // Media events don't bubble, but a capturing listener on the document still sees every one of them
 // The plugin's own previews are left out, they are not part of the call

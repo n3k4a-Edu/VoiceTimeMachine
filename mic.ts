@@ -15,12 +15,21 @@ const SEND_INTERVAL_MS = 500;
 const PRE_ROLL_BUFFERS = 3;
 const HANGOVER_MS = 300;
 
+interface InputDevice {
+    id?: string;
+    name?: string;
+}
+
+const CHANGE_DELAY_MS = 1000;
+
 const logger = new Logger("VoiceTimeMachine");
 const SpeakingStore = findStoreLazy("SpeakingStore") as { isSpeaking(userId: string): boolean; };
 
 type PushMic = (startMs: number, pcm: Uint8Array) => Promise<unknown>;
 
 let stream: MediaStream | null = null;
+let device: InputDevice = {};
+let onTrackEnded = () => { };
 let context: AudioContext | null = null;
 // Chromium garbage collects audio nodes nothing in JS references, which silently stops onaudioprocess
 let nodes: AudioNode[] = [];
@@ -38,16 +47,18 @@ function isTransmitting() {
 }
 
 // Discord's device ids come from its native voice engine, so match the selected device to the browser one by name
-async function findInputDevice() {
+async function findInputDevice(): Promise<InputDevice> {
     try {
-        const selected = MediaEngineStore.getInputDevices()[MediaEngineStore.getInputDeviceId()];
-        if (!selected || selected.index === -1) return undefined;
-
         const devices = await navigator.mediaDevices.enumerateDevices();
+        const selected = MediaEngineStore.getInputDevices()[MediaEngineStore.getInputDeviceId()];
+        // The default device has a fixed id, and only its name tells which microphone it is right now
+        const standard = { name: devices.find(d => d.kind === "audioinput" && d.deviceId === "default")?.label };
+        if (!selected || selected.index === -1) return standard;
+
         const match = devices.find(d => d.kind === "audioinput" && d.deviceId !== "default" && d.deviceId !== "communications" && (d.label === selected.name || d.label.includes(selected.name)));
-        return match?.deviceId;
+        return match ? { id: match.deviceId, name: match.label } : standard;
     } catch {
-        return undefined;
+        return {};
     }
 }
 
@@ -65,11 +76,11 @@ export async function startMic(pushMic: PushMic) {
     const startGeneration = ++generation;
 
     let newStream: MediaStream;
+    const newDevice = await findInputDevice();
     try {
-        const deviceId = await findInputDevice();
         newStream = await navigator.mediaDevices.getUserMedia({
             audio: {
-                deviceId: deviceId ? { exact: deviceId } : undefined,
+                deviceId: newDevice.id ? { exact: newDevice.id } : undefined,
                 echoCancellation: true,
                 noiseSuppression: true,
                 autoGainControl: true,
@@ -88,6 +99,8 @@ export async function startMic(pushMic: PushMic) {
     }
 
     stream = newStream;
+    device = newDevice;
+    stream.getAudioTracks()[0]?.addEventListener("ended", () => onTrackEnded());
     context = new AudioContext({ sampleRate: SAMPLE_RATE });
     const source = context.createMediaStreamSource(stream);
     // ScriptProcessor is deprecated but works without loading a worklet module, which Discord's CSP may block
@@ -147,6 +160,38 @@ export async function startMic(pushMic: PushMic) {
 
     flushPending = flush;
     sendTimer = setInterval(flush, SEND_INTERVAL_MS);
+}
+
+// Whether Discord uses another microphone by now than the one that is recorded
+export async function isMicOutdated() {
+    if (stream?.getAudioTracks()[0]?.readyState !== "live") return true;
+    const { id, name } = await findInputDevice();
+    return id !== device.id || name !== device.name;
+}
+
+// Tells when a microphone was plugged in, unplugged or chosen in Discord. Windows reports one change several times
+export function watchMicDevices(onChange: () => void) {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const changed = () => {
+        clearTimeout(timer);
+        timer = setTimeout(onChange, CHANGE_DELAY_MS);
+    };
+    let selected = MediaEngineStore.getInputDeviceId();
+    const onStoreChange = () => {
+        const current = MediaEngineStore.getInputDeviceId();
+        if (current !== selected) changed();
+        selected = current;
+    };
+
+    onTrackEnded = changed;
+    navigator.mediaDevices.addEventListener("devicechange", changed);
+    MediaEngineStore.addChangeListener(onStoreChange);
+    return () => {
+        clearTimeout(timer);
+        onTrackEnded = () => { };
+        navigator.mediaDevices.removeEventListener("devicechange", changed);
+        MediaEngineStore.removeChangeListener(onStoreChange);
+    };
 }
 
 export function stopMic() {
