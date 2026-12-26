@@ -373,6 +373,7 @@ export async function saveState(state: BufferState, { config, folder, participan
         hasYou: mic != null,
         micGain,
         selfId: config.selfId,
+        client: config.client,
         participants: partParticipants,
         events: metaEvents,
         blanked,

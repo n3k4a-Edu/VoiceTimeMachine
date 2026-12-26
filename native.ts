@@ -143,6 +143,11 @@ function nextBoundary(t: number, periodMs: number) {
     return Math.min(next, midnight.getTime());
 }
 
+function isReplayThere(id: string) {
+    const { wav, meta } = replayPaths(replayFolder(), id);
+    return existsSync(wav) && existsSync(meta);
+}
+
 // After Discord restarts (an update, a crash, closing it) recording continues in this period's file instead of starting another
 async function findPeriodFile(boundary: number, from: number) {
     const folder = replayFolder();
@@ -153,6 +158,8 @@ async function findPeriodFile(boundary: number, from: number) {
         try {
             const meta: ReplayMeta = JSON.parse(await readFile(replayPaths(folder, id).meta, "utf8"));
             if (!meta.auto || meta.recovered || meta.createdAt > from) continue;
+            // Another Discord or account may still write to its own file
+            if (meta.client !== config.client || meta.selfId !== config.selfId || !isReplayThere(id)) continue;
             if (nextBoundary(meta.startedAt, config.autoSaveMinutes * 60_000) !== boundary) continue;
             if (!best || meta.createdAt > best.createdAt) best = { id, createdAt: meta.createdAt };
         } catch { }
@@ -168,7 +175,8 @@ async function runAutoSave(final: boolean) {
         const boundary = nextBoundary(from, config.autoSaveMinutes * 60_000);
         const partEnd = Math.min(end, boundary);
         const crossing = end >= boundary;
-        let appendTo = autoFile?.until === boundary ? autoFile.id : undefined;
+        // Gone when it was deleted or moved, or when another folder was chosen
+        let appendTo = autoFile?.until === boundary && isReplayThere(autoFile.id) ? autoFile.id : undefined;
         const pending = recordedMsBetween(live, autoSavedUntil, partEnd);
         // The buffer must still hold the part when it is written, so small buffers flush sooner
         const flushMs = Math.min(AUTO_FLUSH_MS, config.maxSeconds * 800);

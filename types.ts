@@ -104,6 +104,8 @@ export interface ReplayConfig {
     autoSaveMinutes: number;
     // 0 keeps automatic saves forever
     autoDeleteDays: number;
+    // Set where it is not Discord Classic, so that two Discords never write to one file
+    client?: "phoenix";
 }
 
 export interface ReplayMeta {
@@ -118,6 +120,7 @@ export interface ReplayMeta {
     hasYou: boolean;
     micGain: number;
     selfId: string;
+    client?: "phoenix";
     participants: Participant[];
     // Times are milliseconds from the start of the audio. Events at t=0 describe the state when the replay starts
     events: ReplayEvent[];
