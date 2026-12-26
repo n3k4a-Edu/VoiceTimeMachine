@@ -18,23 +18,41 @@ const TAKE_MS = 500;
 
 /** Keeps what the microphone hears until it is taken. A window has to do this, as Node cannot open a microphone. */
 const PAGE = `<!doctype html><meta charset="utf-8"><title>VoiceTimeMachine</title><script>
-let parts = [], isOn = false;
+let parts = [], onSince = Infinity, stream = null, opens = 0, timer;
 function take() { const taken = parts; parts = []; return taken; }
-function setOn(on) { isOn = on; }
-const ready = (async () => {
-    const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 } });
-    const context = new AudioContext({ sampleRate: ${SAMPLE_RATE} }), source = context.createMediaStreamSource(stream), processor = context.createScriptProcessor(4096, 1, 1);
-    processor.onaudioprocess = ({ inputBuffer }) => {
-        if (!isOn) return;
-        const input = inputBuffer.getChannelData(0), pcm = Int16Array.from(input, sample => Math.max(-1, Math.min(1, sample)) * 32767);
-        parts.push({ startMs: Date.now() - input.length * 1000 / ${SAMPLE_RATE}, pcm: new Uint8Array(pcm.buffer).toBase64() });
-    };
-    source.connect(processor);
-    processor.connect(context.destination);
-    // Chromium drops what nothing refers to
-    window.nodes = [source, processor];
-    return true;
-})();
+// Only what is heard from now on, not what still waits to be read
+function setOn(on) { onSince = on ? Math.min(onSince, performance.now()) : Infinity; }
+async function open() {
+    const current = ++opens;
+    const opened = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 } });
+    if (current !== opens) return opened.getTracks().forEach(track => track.stop());
+    stream = opened;
+    const reader = new MediaStreamTrackProcessor({ track: opened.getAudioTracks()[0], maxBufferSize: 1000 }).readable.getReader();
+    // The time each piece was heard at counts, not when it arrives. See micReader.ts
+    let nextMs = 0;
+    (async () => {
+        for (let piece = await reader.read(); !piece.done; piece = await reader.read()) {
+            const { timestamp, numberOfFrames: count, sampleRate } = piece.value, input = new Float32Array(count), ratio = sampleRate / ${SAMPLE_RATE};
+            piece.value.copyTo(input, { planeIndex: 0, format: "f32-planar" });
+            piece.value.close();
+            const heardMs = timestamp / 1000 + Date.now() - performance.now(), startMs = Math.abs(heardMs - nextMs) > 40 ? heardMs : nextMs;
+            const pcm = Int16Array.from({ length: Math.round(count / ratio) }, (_, i) => Math.max(-1, Math.min(1, input[Math.min(count - 1, Math.floor(i * ratio))])) * 32767);
+            nextMs = startMs + pcm.length * 1000 / ${SAMPLE_RATE};
+            if (timestamp / 1000 >= onSince) parts.push({ startMs, pcm: new Uint8Array(pcm.buffer).toBase64() });
+        }
+    })().catch(() => { }).finally(() => { if (stream === opened) reopen(1000); });
+}
+// After the microphone was unplugged or another one became the default. Windows reports one change several times
+function reopen(delay) {
+    clearTimeout(timer);
+    timer = setTimeout(() => {
+        const old = stream;
+        stream = null;
+        old?.getTracks().forEach(track => track.stop());
+        open().catch(() => reopen(5000));
+    }, delay);
+}
+const ready = open().then(() => { navigator.mediaDevices.addEventListener("devicechange", () => reopen(1000)); return true; });
 ready.catch(() => { });
 </script>`;
 
@@ -49,8 +67,18 @@ const applyMute = () => run(`setOn(${!isMuted})`).catch(() => { });
 
 async function take() {
     const parts: Part[] = await run("take()").catch(() => null) ?? [];
-    if (!parts.length) return;
-    pushMic(NO_EVENT, parts[0].startMs, Buffer.concat(parts.map(({ pcm }) => Buffer.from(pcm, "base64"))));
+    let batch: { startMs: number; endMs: number; pcm: Buffer[]; } | undefined;
+    const push = () => batch && pushMic(NO_EVENT, batch.startMs, Buffer.concat(batch.pcm));
+    for (const part of parts) {
+        const pcm = Buffer.from(part.pcm, "base64");
+        if (!batch || Math.abs(part.startMs - batch.endMs) > 1) {
+            push();
+            batch = { startMs: part.startMs, endMs: part.startMs, pcm: [] };
+        }
+        batch.pcm.push(pcm);
+        batch.endMs += pcm.length / 2 * 1000 / SAMPLE_RATE;
+    }
+    push();
 }
 
 export function setMicMuted(muted: boolean) {

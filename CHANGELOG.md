@@ -8,7 +8,8 @@
 - A save that failed, for example with a full disk, no longer repeats sound or hides the recording
 - People from your last call no longer show up in the next recording
 - Messages with pictures are no longer missing when they came just before a save
-- Your voice stays in the recording after you unplug or change the microphone
+- Your own voice is no longer choppy. When Discord was busy, pieces of it landed in the wrong place, which left short holes
+- Your voice stays in the recording after you unplug or change the microphone, on Discord Phoenix too
 - Opening a second Discord, such as PTB, no longer takes the unsaved sound of the one that is recording
 - Solo stops after the last turn instead of starting over, and a replay that ends while Discord is minimized no longer silences the recording
 - Videos show who is talking at the right moment, and a second clip of the same recording gets its own file
