@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.2.0
+
+- Automatic recordings become about 10 times smaller. Once the file of an hour is complete, it turns from WAV into Opus (`.ogg`) in the background. The WAV file only goes after the new one was checked against it. Recordings from before this version and those you save yourself are not touched, and you can turn it off
+- Opening a long recording needs far less memory
+- Automatic saving no longer loses sound: a bit of your voice at every save, the last seconds when you left just after a new hour, parts of the call with a 30 second buffer, and the minutes before the computer went to sleep
+- A save that failed, for example with a full disk, no longer repeats sound or hides the recording
+- People from your last call no longer show up in the next recording
+- Messages with pictures are no longer missing when they came just before a save
+- Your voice stays in the recording after you unplug or change the microphone
+- Opening a second Discord, such as PTB, no longer takes the unsaved sound of the one that is recording
+- Solo stops after the last turn instead of starting over, and a replay that ends while Discord is minimized no longer silences the recording
+- Videos show who is talking at the right moment, and a second clip of the same recording gets its own file
+
 ## 1.1.1
 
 - Looks for a new version every few hours and when you open the menu. Until now it only looked when Discord started, so with Discord open all day you did not see it

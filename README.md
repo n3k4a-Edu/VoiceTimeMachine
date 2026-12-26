@@ -41,6 +41,7 @@ VoiceTimeMachine keeps the last minutes of your voice channel while you talk. Wh
 - **Saves what already happened.** Keeps the last 30 seconds to 30 minutes. Save at any time, even if the call is shorter than that.
 - **One button, or a shortcut.** The button sits next to mute and deafen. `Ctrl+Alt+Shift+R` works from inside a game, and you can change it.
 - **All day, on its own.** One file per hour in a folder per day. Files grow every 5 minutes, so little is lost. Old automatic files are deleted after 7 days, or whenever you choose. What you save yourself is never deleted.
+- **Small files.** Once an hour is complete, its file becomes about 10 times smaller on its own.
 - **Your own voice too.** Only while Discord is really sending it, so mute and push to talk are respected.
 - **Survives a crash.** The recording is mirrored to disk every 10 seconds and offered back when Discord starts again. Leaving and rejoining a call continues it.
 
@@ -141,7 +142,7 @@ The plugin is under active development. When a new version is out, it tells you,
 | Click **Solo** | Hear only that person |
 | Click a sound on the timeline | Play it alone |
 
-Replays are WAV files in `Documents\Voice Replays`, so any player can open them.
+Replays are in `Documents\Voice Replays`. Those you save yourself are WAV files. Automatic ones become Opus files (`.ogg`) once their hour is complete. Players like VLC open both.
 
 ## Privacy
 
@@ -164,7 +165,11 @@ Recording is only sound and a list of events, without video encoding. The video 
 <summary><b>How much space does it need?</b></summary>
 <br>
 
-About 350 MB per hour, and up to twice that when your microphone is recorded, because the sound is not compressed. Automatic files are deleted after 7 days unless you change that.
+An hour takes about 30 MB, and about 60 MB with your microphone.
+
+<img src="docs/images/size.png" alt="One hour of a call: 346 MB before and 27 MB now. With your microphone: 692 MB before and 61 MB now" width="860">
+
+The hour that is still being recorded, and replays you save yourself, are not compressed and take about 350 MB per hour, or twice that with your microphone. Automatic files are deleted after 7 days unless you change that. To keep everything as WAV, turn off the setting that makes automatic saves smaller.
 </details>
 
 <details>
