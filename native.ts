@@ -28,8 +28,8 @@ const AUTO_SAVE_MIN_FINAL_MS = 5_000;
 const AUTO_FLUSH_MS = 5 * 60_000;
 // Leaves time for the last part of a period, which is written a moment after the period ends
 const COMPRESS_DELAY_MS = 2 * 60_000;
-// Your voice and events arrive up to a second after they happened, so an automatic part ends a little in the past
-const SETTLE_MS = 2000;
+// Your voice arrives up to 10 seconds late when Discord is busy, so an automatic part ends a little in the past
+const SETTLE_MS = 11_000;
 // Audio that automatic saving did not save yet is kept at least this long, even with a shorter buffer
 const UNSAVED_LIMIT_MS = 10 * 60_000;
 // The recorder asks for new audio many times a second, so a longer pause means that the computer slept

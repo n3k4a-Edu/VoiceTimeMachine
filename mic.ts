@@ -8,11 +8,12 @@ import { Logger } from "@utils/Logger";
 import { findStoreLazy } from "@webpack";
 import { MediaEngineStore, UserStore } from "@webpack/common";
 
+import { readMicrophone } from "./micReader";
+
 const SAMPLE_RATE = 48000;
-const BUFFER_FRAMES = 4096;
 const SEND_INTERVAL_MS = 500;
 // Discord's speaking state lags the actual audio a little, so keep a short pre-roll and hangover
-const PRE_ROLL_BUFFERS = 3;
+const PRE_ROLL_MS = 250;
 const HANGOVER_MS = 300;
 
 interface InputDevice {
@@ -30,9 +31,7 @@ type PushMic = (startMs: number, pcm: Uint8Array) => Promise<unknown>;
 let stream: MediaStream | null = null;
 let device: InputDevice = {};
 let onTrackEnded = () => { };
-let context: AudioContext | null = null;
-// Chromium garbage collects audio nodes nothing in JS references, which silently stops onaudioprocess
-let nodes: AudioNode[] = [];
+let stopReading: (() => void) | null = null;
 let sendTimer: ReturnType<typeof setInterval> | null = null;
 let flushPending: (() => void) | null = null;
 let generation = 0;
@@ -101,21 +100,14 @@ export async function startMic(pushMic: PushMic) {
     stream = newStream;
     device = newDevice;
     stream.getAudioTracks()[0]?.addEventListener("ended", () => onTrackEnded());
-    context = new AudioContext({ sampleRate: SAMPLE_RATE });
-    const source = context.createMediaStreamSource(stream);
-    // ScriptProcessor is deprecated but works without loading a worklet module, which Discord's CSP may block
-    const processor = context.createScriptProcessor(BUFFER_FRAMES, 1, 1);
-    const silentSink = context.createGain();
-    silentSink.gain.value = 0;
-
-    const bufferMs = BUFFER_FRAMES * 1000 / SAMPLE_RATE;
     const preRoll: { startMs: number; pcm: Int16Array; }[] = [];
     let pending: { startMs: number; parts: Int16Array[]; frames: number; } | null = null;
     let liveUntil = 0;
+    let wasTransmitting = false;
 
     const queue = (startMs: number, pcm: Int16Array) => {
         const expected = pending ? pending.startMs + pending.frames * 1000 / SAMPLE_RATE : 0;
-        if (!pending || Math.abs(startMs - expected) > bufferMs / 2) {
+        if (!pending || Math.abs(startMs - expected) > 1) {
             flush();
             pending = { startMs, parts: [], frames: 0 };
         }
@@ -135,28 +127,31 @@ export async function startMic(pushMic: PushMic) {
         pending = null;
     };
 
-    processor.onaudioprocess = e => {
-        const now = Date.now();
-        const startMs = now - bufferMs - (context!.baseLatency ?? 0) * 1000;
-        const pcm = toPcm16(e.inputBuffer.getChannelData(0));
+    stopReading = readMicrophone(stream.getAudioTracks()[0], (startMs, samples, isLate) => {
+        const isOn = isTransmitting();
+        // Nobody knows whether you were muted when this was heard, so it only counts if you were not before and after
+        if (isLate && !(isOn && wasTransmitting)) {
+            preRoll.length = 0;
+            liveUntil = 0;
+            return;
+        }
+        if (!isLate) wasTransmitting = isOn;
 
-        const wasLive = now <= liveUntil;
-        if (isTransmitting()) liveUntil = now + HANGOVER_MS;
+        const pcm = toPcm16(samples);
+        // The system clock can be set back
+        liveUntil = Math.min(liveUntil, startMs + HANGOVER_MS);
+        const wasLive = startMs <= liveUntil;
+        if (isOn) liveUntil = startMs + HANGOVER_MS;
 
-        if (now <= liveUntil) {
+        if (startMs <= liveUntil) {
             if (!wasLive) for (const chunk of preRoll) queue(chunk.startMs, chunk.pcm);
             preRoll.length = 0;
             queue(startMs, pcm);
         } else {
             preRoll.push({ startMs, pcm });
-            if (preRoll.length > PRE_ROLL_BUFFERS) preRoll.shift();
+            while (preRoll[0].startMs < startMs - PRE_ROLL_MS || preRoll[0].startMs > startMs) preRoll.shift();
         }
-    };
-
-    source.connect(processor);
-    processor.connect(silentSink);
-    silentSink.connect(context.destination);
-    nodes = [source, processor, silentSink];
+    });
 
     flushPending = flush;
     sendTimer = setInterval(flush, SEND_INTERVAL_MS);
@@ -198,12 +193,10 @@ export function stopMic() {
     generation++;
     if (sendTimer) clearInterval(sendTimer);
     sendTimer = null;
+    stopReading?.();
+    stopReading = null;
     flushPending?.();
     flushPending = null;
-    nodes.forEach(node => node.disconnect());
-    nodes = [];
     stream?.getTracks().forEach(t => t.stop());
     stream = null;
-    context?.close().catch(() => { });
-    context = null;
 }
