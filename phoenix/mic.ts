@@ -24,7 +24,8 @@ function take() { const taken = parts; parts = []; return taken; }
 function setOn(on) { onSince = on ? Math.min(onSince, performance.now()) : Infinity; }
 async function open() {
     const current = ++opens;
-    const opened = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 } });
+    // autoGainControl would turn down the microphone in Windows itself and leave it there
+    const opened = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: false, channelCount: 1 } });
     if (current !== opens) return opened.getTracks().forEach(track => track.stop());
     stream = opened;
     const reader = new MediaStreamTrackProcessor({ track: opened.getAudioTracks()[0], maxBufferSize: 1000 }).readable.getReader();

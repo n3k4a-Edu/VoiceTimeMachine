@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.2.1
+
+- **Your microphone no longer gets quieter over time.** While it recorded, the plugin let Discord's browser part adjust the microphone, and that turns down its level in Windows itself, for every app. The level stays low after a restart, so set it back once after this update: [how to](README.md#my-microphone-became-quiet)
+
 ## 1.2.0
 
 - Automatic recordings become about 10 times smaller. Once the file of an hour is complete, it turns from WAV into Opus (`.ogg`) in the background. The WAV file only goes after the new one was checked against it. Recordings from before this version and those you save yourself are not touched, and you can turn it off

@@ -82,7 +82,8 @@ export async function startMic(pushMic: PushMic) {
                 deviceId: newDevice.id ? { exact: newDevice.id } : undefined,
                 echoCancellation: true,
                 noiseSuppression: true,
-                autoGainControl: true,
+                // It would turn down the microphone in Windows itself, for Discord and every other app, and leave it there
+                autoGainControl: false,
                 channelCount: 1
             }
         });

@@ -154,6 +154,16 @@ Replays are in `Documents\Voice Replays`. Those you save yourself are WAV files.
 
 ## Questions
 
+### My microphone became quiet
+
+Versions before 1.2.1 could turn down your microphone in Windows itself while they recorded. Windows keeps that level, so restarting does not help. [Update](#updates) first, or it can happen again. Then set it back once:
+
+1. Open Windows **Settings**, **System**, **Sound**.
+2. Under **Input**, open the microphone that you use in Discord.
+3. Set **Input volume** to 100, or to what it was before.
+
+If you use a program such as Voicemeeter, do this for its device too, for example **Voicemeeter Out B1**.
+
 <details>
 <summary><b>Does it slow down my game?</b></summary>
 <br>
