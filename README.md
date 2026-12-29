@@ -51,10 +51,13 @@ VoiceTimeMachine keeps the last minutes of your voice channel while you talk. Wh
 - **Solo.** Hear one person alone. The moments when others talk over them are skipped, or kept if you want.
 - **A volume for every person**, and for soundboard sounds, screen shares and videos.
 - **Screen share sound**, for the streams you watched.
+- **Activities.** See which one was open, such as Watch Together, and who took part. Its sound has a volume of its own, and one button opens the same activity again.
 - **Soundboard.** See who played what, play a sound alone, or download it.
 - **Videos you played** from the chat, marked with their sound.
 - **Find anything.** Sort by server, or search for a person. Right click someone for their profile, their ID and every call they were in.
 - **Back to the room.** The server and channel are saved with the replay, with a button to join again.
+
+<img src="docs/images/activity.png" alt="The timeline with a row for Watch Together, above the people in the call" width="720">
 
 ### The chat, too
 
@@ -66,8 +69,11 @@ Messages, pictures, animated stickers, custom emojis, replies, reactions, edits,
 
 <img src="docs/images/video.jpg" alt="A frame of an exported video, with the people in the call, an event feed and the chat" width="860">
 
+<img src="docs/images/export.png" alt="The export window with the sound of the recording, and the chosen part between two handles" width="480">
+
 - **Made inside Discord.** No editor, and nothing else to install.
-- **480p to 1080p, up to 30 fps.** Pick the part you want, and see the usual file size before you start.
+- **Cut it by ear.** Drag the start and end on the drawn sound, and hear the clip before you export it.
+- **480p to 1080p, up to 30 fps.** See the usual file size before you start.
 - **In your colors.** The video follows your Discord theme.
 - **Big rooms.** Draws up to 200 people, and stages with their audience.
 - **Send it from there**, to a channel or a friend, if it fits your upload limit.

@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.3.0
+
+- **Hear a clip before you export it.** Export Video now draws the sound of the recording. Drag its start and end, play it, or press **Start Here** and **End Here** while you listen. Zoom in for an exact cut, down to a tenth of a second. It plays with the volumes that you set in the viewer, and shows who is talking
+- **Activities**, such as Watch Together, have a row of their own in the timeline, with who took part and when. Their sound was in recordings before, but nothing said what it was. It has its own volume while nobody talks over it, and **Open** starts the same activity in the voice channel you are in. Only recordings from this version on know about activities
+- Exported videos say when somebody opened or left an activity
+
 ## 1.2.1
 
 - **Your microphone no longer gets quieter over time.** While it recorded, the plugin let Discord's browser part adjust the microphone, and that turns down its level in Windows itself, for every app. The level stays low after a restart, so set it back once after this update: [how to](README.md#my-microphone-became-quiet)
