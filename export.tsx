@@ -14,7 +14,8 @@ import { showToast, useEffect, useMemo, useRef, UserStore, useState } from "@web
 import { Native } from "./ipc";
 import { setPlayback } from "./playback";
 import { openSendPicker, sendToVoiceChat } from "./send";
-import { formatTime, Lane } from "./timeline";
+import { formatExact, formatTime, Lane } from "./timeline";
+import { MIN_CLIP_MS, Trimmer } from "./trimmer";
 import type { ReplayMeta } from "./types";
 import { exportVideo, VideoQuality } from "./video";
 
@@ -122,7 +123,7 @@ function ExportModal({ modalProps, request }: { modalProps: any; request: Export
 
     const startMs = parseTime(from);
     const endMs = parseTime(to);
-    const rangeValid = startMs != null && endMs != null && endMs - startMs >= 1000 && endMs <= meta.durationMs + 999;
+    const rangeValid = startMs != null && endMs != null && endMs - startMs >= MIN_CLIP_MS && endMs <= meta.durationMs + 999;
 
     // Video is kept at one quality, so its size follows how much happens on screen; more fps adds frames while people talk
     const seconds = rangeValid ? (Math.min(endMs!, meta.durationMs) - startMs!) / 1000 : 0;
@@ -158,7 +159,7 @@ function ExportModal({ modalProps, request }: { modalProps: any; request: Export
             });
             // Ids can start with their day folder, which a file name can't hold
             const isWhole = startMs === 0 && endMs! >= Math.floor(meta.durationMs / 1000) * 1000;
-            const clip = isWhole ? "" : `${formatTime(startMs!)} to ${formatTime(endMs!)}`.replaceAll(":", "-");
+            const clip = isWhole ? "" : `${formatExact(startMs!)} to ${formatExact(endMs!)}`.replaceAll(":", "-");
             const file = new File([result.blob], `${meta.id.split("/").pop()}${clip && ` [${clip}]`}.webm`, { type: "video/webm" });
             setPhase({ kind: "done", file, url: URL.createObjectURL(result.blob), audioBitrate: result.audioBitrate, quality: choice, clip, savedPath: null });
         } catch (e) {
@@ -183,6 +184,13 @@ function ExportModal({ modalProps, request }: { modalProps: any; request: Export
             <ModalContent className={cl("export-content")}>
                 {(phase.kind === "idle" || phase.kind === "error") && (
                     <>
+                        <Trimmer
+                            {...request}
+                            startMs={Math.min(startMs ?? 0, meta.durationMs)}
+                            endMs={Math.min(endMs ?? meta.durationMs, meta.durationMs)}
+                            onStart={ms => setFrom(formatExact(ms))}
+                            onEnd={ms => setTo(formatExact(ms))}
+                        />
                         <div className={cl("export-range")}>
                             <label className={cl("export-field")}>
                                 <span>From</span>

@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
-import type { ChatAttachment, ChatEmoji, ChatVisual, MediaInfo, Participant, ReplayMeta } from "./types";
+import type { ActivityInfo, ChatAttachment, ChatEmoji, ChatVisual, MediaInfo, Participant, ReplayMeta } from "./types";
 
 export interface Segment {
     start: number;
@@ -39,6 +39,8 @@ export interface Lane {
     typing: Segment[];
     // Videos and audio files this person (you) played inside Discord
     media: MediaPlay[];
+    // Discord's Activities the person took part in
+    activities: ActivityPlay[];
     soundboard: SoundboardPlay[];
     joins: number[];
     leaves: number[];
@@ -59,6 +61,12 @@ export function formatTime(ms: number) {
     return `${Math.floor(total / 3600)}:${String(Math.floor(total / 60) % 60).padStart(2, "0")}:${seconds}`;
 }
 
+// With tenths of a second, for cutting. Whole seconds stay short unless they are always wanted
+export function formatExact(ms: number, always = false) {
+    const tenths = Math.max(0, Math.round(ms / 100));
+    return formatTime(Math.floor(tenths / 10) * 1000) + (always || tenths % 10 ? `.${tenths % 10}` : "");
+}
+
 export function formatDate(timestamp: number) {
     return new Date(timestamp).toLocaleString(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
 }
@@ -68,8 +76,39 @@ export const screenKey = (userId: string) => `screen:${userId}`;
 // Volume key shared by every soundboard sound
 export const SOUNDBOARD_KEY = "soundboard";
 export const MEDIA_KEY = "media";
+export const ACTIVITY_KEY = "activity";
 
 export interface MediaPlay extends Segment, MediaInfo { }
+
+export interface ActivityPlay extends Segment, ActivityInfo {
+    applicationId: string;
+    isHeard: boolean;
+}
+
+export interface ActivityRow extends ActivityInfo {
+    applicationId: string;
+    segments: Segment[];
+    // When you took part yourself, so its sound is in the recording
+    heard: Segment[];
+    people: string[];
+}
+
+export function activityRows(lanes: Lane[]): ActivityRow[] {
+    const rows = new Map<string, ActivityRow>();
+    for (const { participant, activities } of lanes) {
+        for (const { applicationId, name, icon, isHeard, start, end } of activities) {
+            const row = rows.get(applicationId) ?? { applicationId, name, icon, segments: [], heard: [], people: [] };
+            rows.set(applicationId, row);
+            row.segments.push({ start, end });
+            if (isHeard) row.heard.push({ start, end });
+            if (!row.people.includes(participant.name)) row.people.push(participant.name);
+        }
+    }
+    return [...rows.values()].map(row => ({ ...row, segments: mergeSegments(row.segments, 0), heard: mergeSegments(row.heard, 0) }))
+        .sort((a, b) => a.segments[0].start - b.segments[0].start);
+}
+
+export const heardActivities = (lanes: Lane[]) => mergeSegments(activityRows(lanes).flatMap(row => row.heard), 0);
 
 export const mediaSegments = (lanes: Lane[]) => mergeSegments(lanes.flatMap(l => l.media.map(({ start, end }) => ({ start, end }))), 0);
 
@@ -106,6 +145,41 @@ export function padSegments(segments: Segment[], before: number, after: number) 
     return mergeSegments(segments.map(s => ({ start: Math.max(0, s.start - before), end: s.end + after })), 0);
 }
 
+// Discord's speaking indicator trails the actual audio, so speech is widened by this much before deciding who is audible
+export const SPEECH_PAD_BEFORE_MS = 250;
+export const SPEECH_PAD_AFTER_MS = 300;
+
+export interface AudibleSource {
+    id: string;
+    speech: Segment[];
+    // Goes on under the voices for a long time, so its volume only applies while nothing else is heard
+    isBackground?: boolean;
+}
+
+// Everything with a volume of its own in the mix, and when it is heard.
+// Your own voice is not in the mix (Discord never plays it back), so only other people decide the mix volume
+export function audibleSources(lanes: Lane[], soundboard: Segment[], media: Segment[]): AudibleSource[] {
+    const activity = heardActivities(lanes);
+    return lanes.filter(l => !l.isSelf).flatMap(l => [
+        { id: l.participant.id, speech: padSegments(l.speaking, SPEECH_PAD_BEFORE_MS, SPEECH_PAD_AFTER_MS) },
+        // Their screen share audio is a separate source with its own volume
+        ...(l.screenAudio.length ? [{ id: screenKey(l.participant.id), speech: padSegments(l.screenAudio, SPEECH_PAD_BEFORE_MS, SPEECH_PAD_AFTER_MS) }] : [])
+    ]).concat(
+        soundboard.length ? [{ id: SOUNDBOARD_KEY, speech: soundboard }] : [],
+        media.length ? [{ id: MEDIA_KEY, speech: media }] : [],
+        activity.length ? [{ id: ACTIVITY_KEY, speech: activity, isBackground: true } as AudibleSource] : []
+    );
+}
+
+// The mix is one track, so a person's volume can only apply while they are the one talking.
+// When people overlap, the lowest volume wins so turning someone down never lets them through
+export function othersVolumeAt(sources: AudibleSource[], ms: number, volumes: Record<string, number>, otherSounds: number) {
+    const heard = sources.filter(source => isInside(source.speech, ms));
+    const voices = heard.filter(source => !source.isBackground);
+    const decisive = voices.length ? voices : heard;
+    return (decisive.length ? Math.min(...decisive.map(({ id }) => volumes[id] ?? 100)) : otherSounds) / 100;
+}
+
 // Removes every part of `segments` that overlaps `remove`. Both lists must be sorted and non-overlapping
 export function subtract(segments: Segment[], remove: Segment[]) {
     const result: Segment[] = [];
@@ -128,6 +202,7 @@ export function buildLanes(meta: ReplayMeta): Lane[] {
     const participants = new Map(meta.participants.map(p => [p.id, p]));
     // Plays still going when the replay ends run to its end
     const openMedia = new Map<string, MediaPlay>();
+    const openActivities = new Map<string, ActivityPlay>();
 
     const getLane = (userId: string) => {
         let lane = lanes.get(userId);
@@ -135,7 +210,7 @@ export function buildLanes(meta: ReplayMeta): Lane[] {
             lane = {
                 participant: participants.get(userId) ?? { id: userId, name: "Unknown user", username: userId, avatar: null },
                 isSelf: userId === meta.selfId,
-                speaking: [], muted: [], deafened: [], present: [], streaming: [], camera: [], screenAudio: [], watched: [], audience: [], typing: [], media: [], soundboard: [],
+                speaking: [], muted: [], deafened: [], present: [], streaming: [], camera: [], screenAudio: [], watched: [], audience: [], typing: [], media: [], activities: [], soundboard: [],
                 joins: [], leaves: [], talkMs: 0
             };
             lanes.set(userId, lane);
@@ -186,6 +261,18 @@ export function buildLanes(meta: ReplayMeta): Lane[] {
             } else if (!event.on && play) {
                 play.end = event.t;
                 openMedia.delete(event.playId);
+            }
+            continue;
+        }
+        if (event.type === "activity") {
+            const key = `${event.userId} ${event.applicationId}`, play = openActivities.get(key);
+            if (event.on && !play && event.info) {
+                const opened = { ...event.info, applicationId: event.applicationId, isHeard: !!event.isHeard, start: event.t, end: meta.durationMs };
+                openActivities.set(key, opened);
+                lane.activities.push(opened);
+            } else if (!event.on && play) {
+                play.end = event.t;
+                openActivities.delete(key);
             }
             continue;
         }

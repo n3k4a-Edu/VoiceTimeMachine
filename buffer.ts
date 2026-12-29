@@ -58,7 +58,7 @@ export const createBufferState = (): BufferState => ({
 export const msToFrames = (ms: number) => Math.round(ms * SAMPLE_RATE / 1000);
 export const framesToMs = (frames: number) => frames * 1000 / SAMPLE_RATE;
 export const chunkEnd = (chunk: Chunk) => chunk.startMs + framesToMs(chunk.pcm.length);
-const eventKey = (event: ReplayEvent) => `${event.type}:${event.userId}`;
+const eventKey = (event: ReplayEvent) => `${event.type}:${event.userId}${event.type === "activity" ? `:${event.applicationId}` : ""}`;
 const closeRanges = (ranges: OpenRange[], end: number): Range[] =>
     ranges.map(r => ({ start: r.start, end: r.end ?? end })).filter(r => r.end > r.start);
 

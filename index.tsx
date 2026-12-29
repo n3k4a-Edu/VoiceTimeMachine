@@ -16,6 +16,7 @@ import { findComponentByCodeLazy } from "@webpack";
 import { ChannelStore, ContextMenuApi, GuildStore, IconUtils, Menu, SelectedChannelStore, showToast, useEffect, UserStore, useState } from "@webpack/common";
 import type { MouseEvent } from "react";
 
+import { refreshActivities, startActivityWatch, stopActivityWatch } from "./activities";
 import { onMessageCreate, onMessageDelete, onMessageUpdate, onReaction, onTyping, RawEmoji, RawMessage } from "./chat";
 import { blobToDataUrl, onSoundboard, onSpeaking, onStreamWatch, onVoiceStateUpdates, setEventChannel, SoundboardEffect, startEvents, stopEvents } from "./events";
 import { startCompressing, stopCompressing } from "./compress";
@@ -250,6 +251,7 @@ async function syncCaptureNow() {
     }
 
     setEventChannel(voiceChannelId, !!result.fresh);
+    refreshActivities();
     if (settings.store.includeMic && voiceChannelId) await startMic(Native.pushMic);
     else stopMic();
 
@@ -591,6 +593,7 @@ const plugin = definePlugin({
         voiceChannelId = SelectedChannelStore.getVoiceChannelId() ?? null;
         startEvents({ pushEvents: Native.pushEvents, pushParticipants: Native.pushParticipants });
         startMediaWatch();
+        startActivityWatch();
         unwatchMic = watchMicDevices(syncMic);
         applyHotkey();
         syncCapture();
@@ -611,6 +614,7 @@ const plugin = definePlugin({
         unwatchMic();
         stopMic();
         stopMediaWatch();
+        stopActivityWatch();
         stopEvents();
         Native.shutdown();
         status = null;

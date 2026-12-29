@@ -8,7 +8,7 @@ import { DEAFEN_PATH, MIC_OFF_PATH, SCREEN_PATH, VOICE_CHANNEL_PATH } from "./ic
 import { resolveIdentity } from "./identity";
 import { lottieFrames } from "./lottie";
 import { DEFAULT_SOUND_MS } from "./soundboard";
-import { buildChat, ChatMessage, contentAt, EMOJI_TOKEN, formatTime, isInside, Lane, MEDIA_KEY, mediaSegments, mergeSegments, onlyEmoji, reactionsAt, screenKey, Segment, SOUNDBOARD_KEY, soundboardSegments } from "./timeline";
+import { ACTIVITY_KEY, buildChat, ChatMessage, contentAt, EMOJI_TOKEN, formatTime, heardActivities, isInside, Lane, MEDIA_KEY, mediaSegments, mergeSegments, onlyEmoji, reactionsAt, screenKey, Segment, SOUNDBOARD_KEY, soundboardSegments } from "./timeline";
 import type { ReplayMeta, Room } from "./types";
 import { MuxFrame, muxWebM } from "./webm";
 
@@ -42,6 +42,7 @@ const CHAT_TOP = 318;
 const CHAT_PICTURES = 3;
 // Videos and audio played from the chat, the same amber the viewer marks them with
 const MEDIA_COLOR = "#f0b232";
+const ACTIVITY_COLOR = "#2dc7a4";
 const ANIMATE_MS = 4000;
 const MAX_ANIMATION_FRAMES = 120;
 const CHAT_PICTURE_H = 64;
@@ -452,7 +453,7 @@ function frameTimes(lanes: Lane[], rooms: Room[], chat: ChatMessage[], motion: n
     for (let t = startMs; t < endMs; t += KEYFRAME_EVERY_MS) add(t);
     for (const room of rooms) add(room.t);
     for (const lane of lanes) {
-        for (const segment of [...lane.speaking, ...lane.present, ...lane.muted, ...lane.deafened, ...lane.streaming, ...lane.screenAudio, ...lane.watched, ...lane.audience, ...lane.typing, ...lane.media]) {
+        for (const segment of [...lane.speaking, ...lane.present, ...lane.muted, ...lane.deafened, ...lane.streaming, ...lane.screenAudio, ...lane.watched, ...lane.audience, ...lane.typing, ...lane.media, ...lane.activities]) {
             add(segment.start);
             add(segment.end);
         }
@@ -496,6 +497,11 @@ function buildFeed(lanes: Lane[], rooms: Room[], names: Map<string, string>, rep
             const who = lane.isSelf ? "You" : name;
             feed.push({ t: play.start, text: `${who} played the ${play.kind} ${play.name}`, color: MEDIA_COLOR });
             if (play.end < replayEnd) feed.push({ t: play.end, text: `${who} stopped ${play.name}`, color: colors.subtle });
+        }
+        for (const play of lane.activities) {
+            const who = lane.isSelf ? "You" : name;
+            if (play.start > 0) feed.push({ t: play.start, text: `${who} opened ${play.name}`, color: ACTIVITY_COLOR });
+            if (play.end < replayEnd) feed.push({ t: play.end, text: `${who} left ${play.name}`, color: colors.subtle });
         }
         for (const s of lane.watched) {
             if (s.start > 0) feed.push({ t: s.start, text: `You started watching ${name}`, color: colors.screen });
@@ -906,7 +912,8 @@ export async function exportVideo(options: ExportOptions): Promise<ExportResult>
                 talking.length && `Talking: ${listNames(talking)}`,
                 screens.length && `Screen audio: ${listNames(screens)}`,
                 typers.length && `Typing: ${listNames(typers)}`,
-                ...people.flatMap(l => l.media.filter(m => t >= m.start && t < m.end).map(m => `▶ ${m.name}`))
+                ...people.flatMap(l => l.media.filter(m => t >= m.start && t < m.end).map(m => `▶ ${m.name}`)),
+                ...new Set(people.flatMap(l => l.activities.filter(a => t >= a.start && t < a.end).map(a => `🎮 ${a.name}`)))
             ].filter(Boolean) as string[];
             const captionY = box.y + box.h - 10;
             roundRect(ctx, box.x, captionY - 22, box.w, caption, 10);
@@ -1292,6 +1299,8 @@ function mixForExport({ meta, mix, you, lanes, startMs, endMs, volumes, otherSou
     const self = lanes.find(l => l.isSelf);
     const youVolume = self ? (volumes[self.participant.id] ?? 100) / 100 : 1;
     const otherVolume = otherSounds / 100;
+    // It goes on under the voices, so its volume only applies while nothing else is heard
+    const activity = { volume: (volumes[ACTIVITY_KEY] ?? 100) / 100, segments: heardActivities(lanes), index: 0 };
 
     const next = (frames: number) => {
         const start = position;
@@ -1305,7 +1314,9 @@ function mixForExport({ meta, mix, you, lanes, startMs, endMs, volumes, otherSou
                 const current = s.segments[s.index];
                 if (current && current.start <= ms) othersGain = Math.min(othersGain, s.volume);
             }
-            if (othersGain === Infinity) othersGain = otherVolume;
+            while (activity.index < activity.segments.length && activity.segments[activity.index].end <= ms) activity.index++;
+            const background = activity.segments[activity.index];
+            if (othersGain === Infinity) othersGain = background && background.start <= ms ? activity.volume : otherVolume;
 
             const end = Math.min(stop, block + GAIN_BLOCK);
             for (let i = block; i < end; i++) {

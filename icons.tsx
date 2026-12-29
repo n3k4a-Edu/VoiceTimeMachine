@@ -29,6 +29,10 @@ export const PlayIcon = (props: IconProps) => <Icon {...props}><path d="M8 5.14v
 
 export const PauseIcon = (props: IconProps) => <Icon {...props}><path d="M6 4h4v16H6zM14 4h4v16h-4z" /></Icon>;
 
+export const PlusIcon = (props: IconProps) => <Icon {...props}><path d="M12 3a1 1 0 0 1 1 1v7h7a1 1 0 1 1 0 2h-7v7a1 1 0 1 1-2 0v-7H4a1 1 0 1 1 0-2h7V4a1 1 0 0 1 1-1Z" /></Icon>;
+
+export const MinusIcon = (props: IconProps) => <Icon {...props}><path d="M4 11h16a1 1 0 1 1 0 2H4a1 1 0 1 1 0-2Z" /></Icon>;
+
 export const ReplayIcon = (props: IconProps) => <Icon {...props}><path d="M12 2a10 10 0 1 1-9.95 11h2.02A8 8 0 1 0 6.34 6.34L9 9H2V2l2.93 2.93A9.97 9.97 0 0 1 12 2Z" /></Icon>;
 
 export const SaveIcon = (props: IconProps) => <Icon {...props}><path d="M12 3a1 1 0 0 1 1 1v9.59l3.3-3.3a1 1 0 1 1 1.4 1.42l-5 5a1 1 0 0 1-1.4 0l-5-5a1 1 0 1 1 1.4-1.42l3.3 3.3V4a1 1 0 0 1 1-1ZM4 18a1 1 0 0 1 1 1v1h14v-1a1 1 0 1 1 2 0v2a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1v-2a1 1 0 0 1 1-1Z" /></Icon>;

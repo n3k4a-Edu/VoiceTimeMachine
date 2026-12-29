@@ -51,6 +51,12 @@ export interface MediaInfo {
     preview: string | null;
 }
 
+// One of Discord's Activities, like Watch Together
+export interface ActivityInfo {
+    name: string;
+    icon: string | null;
+}
+
 export type ReplayEvent =
     | { t: number; type: "speaking"; userId: string; on: boolean; }
     // Audio from the person's screen share playing. Only reaches the recording while you watch their stream
@@ -70,7 +76,9 @@ export type ReplayEvent =
     | { t: number; type: "typing"; userId: string; on: boolean; }
     | { t: number; type: "reaction"; userId: string; messageId: string; emoji: string; emojiId: string | null; animated?: boolean; added: boolean; }
     // playId tells apart several plays; info comes with the start of each one
-    | { t: number; type: "media"; userId: string; playId: string; on: boolean; info?: MediaInfo; };
+    | { t: number; type: "media"; userId: string; playId: string; on: boolean; info?: MediaInfo; }
+    // The person taking part in an activity of the voice channel. isHeard is set for the one open in your own Discord, as its sound is in the recording
+    | { t: number; type: "activity"; userId: string; applicationId: string; on: boolean; isHeard?: boolean; info?: ActivityInfo; };
 
 export interface Participant {
     id: string;

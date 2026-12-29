@@ -13,6 +13,7 @@ import { findByPropsLazy } from "@webpack";
 import { ChannelStore, ContextMenuApi, Menu, PermissionsBits, PermissionStore, SelectedChannelStore, showToast, useCallback, useEffect, useMemo, useRef, UserStore, useState, useStateFromStores } from "@webpack/common";
 import type { KeyboardEvent, MouseEvent, PointerEvent } from "react";
 
+import { openActivity } from "./activities";
 import { ChatView } from "./chatView";
 import { createEngine, Engine, LoadedReplay } from "./engine";
 import { openExportModal } from "./export";
@@ -21,7 +22,7 @@ import { LiveIdentity, useLiveIdentity } from "./identity";
 import { Native } from "./ipc";
 import { decodeOpus } from "./opus";
 import { DEFAULT_SOUND_MS, downloadSound, emojiUrl, playSound, soundDuration } from "./soundboard";
-import { buildChat, buildLanes, ChatMessage, formatDate, formatTime, intersect, isInside, isListenerOnly, Lane, MEDIA_KEY, mediaSegments, mergeSegments, padSegments, pickTickStep, plainText, screenKey, Segment, SOUNDBOARD_KEY, SoundboardPlay, soundboardSegments, subtract } from "./timeline";
+import { ACTIVITY_KEY, activityRows, ActivityRow, audibleSources, buildChat, buildLanes, ChatMessage, formatDate, formatTime, intersect, isInside, isListenerOnly, Lane, MEDIA_KEY, mediaSegments, mergeSegments, othersVolumeAt, padSegments, pickTickStep, plainText, screenKey, Segment, SOUNDBOARD_KEY, SoundboardPlay, soundboardSegments, SPEECH_PAD_AFTER_MS, SPEECH_PAD_BEFORE_MS, subtract } from "./timeline";
 import type { ReplayMeta, ReplaySummary, Room } from "./types";
 
 const cl = classNameFactory("vc-vr-");
@@ -31,9 +32,6 @@ const SOLO_PRE_ROLL_MS = 150;
 const SOLO_POST_ROLL_MS = 150;
 // Discord turns the speaking indicator off at every pause between words. Pauses up to this long play through as one phrase
 const PHRASE_GAP_MS = 1200;
-// Discord's speaking indicator trails the actual audio, so speech is widened by this much before deciding who is audible
-const SPEECH_PAD_BEFORE_MS = 250;
-const SPEECH_PAD_AFTER_MS = 300;
 // Shorter solo fragments sound like stutter rather than speech
 const MIN_SOLO_SEGMENT_MS = 600;
 // Volumes and solo while Discord is minimized
@@ -396,6 +394,40 @@ function LaneRow({ lane, guildId, ms, durationMs, solo, canSolo, overlaps, blank
     );
 }
 
+// Its own row, as an activity usually goes on for longer than anything a person does
+function ActivityLane({ row, durationMs, onSeekMs }: { row: ActivityRow; durationMs: number; onSeekMs(ms: number): void; }) {
+    return (
+        <div className={cl("lane", "lane-activity")}>
+            <div className={cl("lane-info")}>
+                {row.icon ? <img className={cl("activity-icon")} src={row.icon} alt="" /> : <span className={cl("activity-icon")} aria-hidden="true">🎮</span>}
+                <div className={cl("lane-names")}>
+                    <span className={cl("lane-name")} title={row.name}>{row.name}</span>
+                    <span className={cl("lane-sub")} title={row.people.join(", ")}>
+                        {row.people.length > 2 ? `${row.people.slice(0, 2).join(", ")} +${row.people.length - 2}` : row.people.join(", ")}
+                    </span>
+                </div>
+                <button className={cl("solo")} title={`Open ${row.name} in the voice channel you are in`} onClick={() => openActivity(row.applicationId, row.name)}>
+                    Open
+                </button>
+            </div>
+            <div
+                className={cl("track")}
+                onPointerDown={e => {
+                    const rect = e.currentTarget.getBoundingClientRect();
+                    onSeekMs((e.clientX - rect.left) / rect.width * durationMs);
+                }}
+            >
+                {row.segments.map((s, i) => (
+                    <div key={i} className={cl("band-activity")} style={spanStyle(s, durationMs)} title={`${row.name} ${formatTime(s.start)} – ${formatTime(s.end)}`}>{row.name}</div>
+                ))}
+                {row.heard.map((s, i) => (
+                    <div key={`h${i}`} className={cl("band-activity-heard")} style={spanStyle(s, durationMs)} title={`You took part ${formatTime(s.start)} – ${formatTime(s.end)}, so its sound is in the recording`} />
+                ))}
+            </div>
+        </div>
+    );
+}
+
 function SeekBar({ engine, ms, durationMs }: { engine: Engine; ms: number; durationMs: number; }) {
     const seekTo = (e: PointerEvent<HTMLDivElement>) => {
         const rect = e.currentTarget.getBoundingClientRect();
@@ -505,6 +537,7 @@ function Player({ data, onDeleted, onShowPerson }: { data: LoadedReplay; onDelet
     }, [lanes]);
     const soundboard = useMemo(() => soundboardSegments(lanes, soundDurations, DEFAULT_SOUND_MS), [lanes, soundDurations]);
     const media = useMemo(() => mediaSegments(lanes), [lanes]);
+    const activities = useMemo(() => activityRows(lanes), [lanes]);
     // Sounds that are nobody's voice: a solo skips them like it skips other people
     const extraSounds = useMemo(() => mergeSegments([...soundboard, ...media], 0), [soundboard, media]);
 
@@ -519,15 +552,7 @@ function Player({ data, onDeleted, onShowPerson }: { data: LoadedReplay; onDelet
     }, [soloLane, lanes, extraSounds]);
     // Solo segments are padded, so only the talking inside them counts
     const soloPlayedMs = soloLane ? intersect(soloLane.speaking, soloSegments).reduce((sum, s) => sum + s.end - s.start, 0) : 0;
-    // Your own voice is not in the mix (Discord never plays it back), so only other people decide the mix volume
-    const audibleLanes = useMemo(
-        () => lanes.filter(l => !l.isSelf).flatMap(l => [
-            { id: l.participant.id, speech: padSegments(l.speaking, SPEECH_PAD_BEFORE_MS, SPEECH_PAD_AFTER_MS) },
-            // Their screen share audio is a separate source with its own volume
-            ...(l.screenAudio.length ? [{ id: screenKey(l.participant.id), speech: padSegments(l.screenAudio, SPEECH_PAD_BEFORE_MS, SPEECH_PAD_AFTER_MS) }] : [])
-        ]).concat(soundboard.length ? [{ id: SOUNDBOARD_KEY, speech: soundboard }] : [], media.length ? [{ id: MEDIA_KEY, speech: media }] : []),
-        [lanes, soundboard, media]
-    );
+    const audibleLanes = useMemo(() => audibleSources(lanes, soundboard, media), [lanes, soundboard, media]);
     const selfId = lanes.find(l => l.isSelf)?.participant.id;
 
     const live = useRef({ soloSegments, soloSelf: false, solo, volumes, otherSounds });
@@ -540,14 +565,9 @@ function Player({ data, onDeleted, onShowPerson }: { data: LoadedReplay; onDelet
         const update = () => {
             let t = engine.now();
             const state = live.current;
-            const volumeOf = (id: string) => (state.volumes[id] ?? 100) / 100;
-
-            // The mix is one track, so a person's volume can only apply while they are the one talking.
-            // When people overlap, the lowest volume wins so turning someone down never lets them through
             const tMs = t * 1000;
-            const speakers = audibleLanes.filter(l => isInside(l.speech, tMs));
-            const othersVolume = speakers.length ? Math.min(...speakers.map(l => volumeOf(l.id))) : state.otherSounds / 100;
-            const youVolume = selfId ? volumeOf(selfId) : 1;
+            const othersVolume = othersVolumeAt(audibleLanes, tMs, state.volumes, state.otherSounds);
+            const youVolume = selfId ? (state.volumes[selfId] ?? 100) / 100 : 1;
 
             if (state.solo) engine.setGains(state.soloSelf ? 0 : 1, state.soloSelf ? youVolume || 1 : 0);
             else engine.setGains(othersVolume, youVolume);
@@ -723,6 +743,17 @@ function Player({ data, onDeleted, onShowPerson }: { data: LoadedReplay; onDelet
                         />
                     </div>
                 )}
+                {activities.some(row => row.heard.length) && (
+                    <div className={cl("tracks")}>
+                        <span className={cl("tracks-label")}>Activities</span>
+                        <VolumeControl
+                            label="activities"
+                            value={volumes[ACTIVITY_KEY] ?? 100}
+                            title="Sound of the activity you had open, while nobody is talking over it"
+                            onChange={value => setVolumes(v => ({ ...v, [ACTIVITY_KEY]: value }))}
+                        />
+                    </div>
+                )}
             </div>
 
             <div className={cl("now")}>
@@ -774,6 +805,7 @@ function Player({ data, onDeleted, onShowPerson }: { data: LoadedReplay; onDelet
                         </div>
                     </div>
                     <div className={cl("lanes")}>
+                        {activities.map(row => <ActivityLane key={row.applicationId} row={row} durationMs={durationMs} onSeekMs={t => engine.seek(t / 1000)} />)}
                         {lanes.filter(l => !listenerLanes.includes(l)).map(renderLane)}
                         {listenerLanes.length > 0 && (
                             <button className={cl("audience-toggle")} onClick={() => setShowAudience(v => !v)} aria-expanded={showAudience}>
@@ -806,6 +838,7 @@ function Player({ data, onDeleted, onShowPerson }: { data: LoadedReplay; onDelet
                         {soundboard.length > 0 && <span>🔊 Soundboard (click to hear it alone)</span>}
                         {chat.length > 0 && <span><ChatIcon size={10} /> Chat message <i className={cl("swatch", "swatch-typing")} /> Typing</span>}
                         {media.length > 0 && <span><i className={cl("swatch", "swatch-media")} /> Video you played (its sound)</span>}
+                        {activities.length > 0 && <span><i className={cl("swatch", "swatch-activity")} /> Activity <i className={cl("swatch", "swatch-activity-heard")} /> Its sound is in the recording</span>}
                         <span className={cl("legend-keys")}>Volumes apply while that person talks · overlapping speech uses the lowest volume</span>
                     </div>
                 </div>
