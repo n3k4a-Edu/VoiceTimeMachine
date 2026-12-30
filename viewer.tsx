@@ -40,10 +40,14 @@ const HIDDEN_TICK_MS = 100;
 const SPEEDS = [1, 1.5, 2];
 // Shorter silences are part of a conversation
 const MIN_SILENCE_MS = 1500;
+// Part of the timeline that a room name above it takes up
+const LABEL_SHARE = 0.17;
 
 // Kept across replays until Discord restarts
 let lastSpeed = 1;
 let lastSkipsSilence = false;
+let lastShowsSounds = false;
+let lastShowsLegend = false;
 
 // Screen share audio is never the person's own voice, so it counts as someone else in a solo, even their own
 function othersSpeaking(lane: Lane, lanes: Lane[], soundboard: Segment[] = []) {
@@ -95,52 +99,54 @@ function GuildIcon({ icon, name, size }: { icon?: string | null; name: string; s
     return <div className={cl("guild-icon", "guild-icon-fallback")} style={style} aria-hidden="true">{initials}</div>;
 }
 
-function JoinButton({ room }: { room: Room; }) {
-    const channel = useStateFromStores([ChannelStore], () => room.channelId ? ChannelStore.getChannel(room.channelId) : null);
-    const currentVoice = useStateFromStores([SelectedChannelStore], () => SelectedChannelStore.getVoiceChannelId());
-    const connected = currentVoice != null && currentVoice === room.channelId;
-    const canConnect = channel != null && (channel.isPrivate() || PermissionStore.can(PermissionsBits.CONNECT, channel));
-
-    const title = !room.channelId
-        ? "This replay was saved before rooms were tracked"
-        : !channel
-            ? "This room no longer exists or you cannot see it"
-            : !canConnect
-                ? "You do not have permission to join this room"
-                : connected
-                    ? "You are in this room"
-                    : `Join ${room.channelName}`;
-
-    return (
-        <Button
-            size="small"
-            variant={connected ? "secondary" : "positive"}
-            disabled={connected || !canConnect}
-            title={title}
-            onClick={() => VoiceActions.selectVoiceChannel(room.channelId)}
-        >
-            {connected ? "Connected" : "Join"}
-        </Button>
-    );
+function roomState({ channelId, channelName }: Room) {
+    const channel = channelId ? ChannelStore.getChannel(channelId) : null;
+    if (!channelId) return { canJoin: false, hint: "This replay was saved before rooms were tracked" };
+    if (!channel) return { canJoin: false, hint: `${channelName} no longer exists or you cannot see it` };
+    if (SelectedChannelStore.getVoiceChannelId() === channelId) return { canJoin: false, hint: `You are in ${channelName}`, isConnected: true };
+    if (!channel.isPrivate() && !PermissionStore.can(PermissionsBits.CONNECT, channel)) return { canJoin: false, hint: `You do not have permission to join ${channelName}` };
+    return { canJoin: true, hint: `Join ${channelName}` };
 }
 
-function RoomStrip({ rooms }: { rooms: Room[]; }) {
+// One button however many rooms there were, so the timeline keeps the space
+function RoomsButton({ rooms }: { rooms: Room[]; }) {
+    useStateFromStores([ChannelStore, SelectedChannelStore, PermissionStore], () => rooms.map(r => roomState(r).hint).join());
     // A replay that went A → B → A lists A once
     const unique = rooms.filter((room, i) => rooms.findIndex(r => r.channelId === room.channelId && r.channelName === room.channelName) === i);
 
+    if (unique.length === 1) {
+        const { canJoin, hint, isConnected } = roomState(unique[0]);
+        return (
+            <Button size="small" variant={isConnected ? "secondary" : "positive"} disabled={!canJoin} title={hint} onClick={() => VoiceActions.selectVoiceChannel(unique[0].channelId)}>
+                {isConnected ? "Connected" : "Join"}
+            </Button>
+        );
+    }
     return (
-        <div className={cl("rooms")}>
-            {unique.map(room => (
-                <div key={`${room.channelId}${room.t}`} className={cl("room")}>
-                    <GuildIcon icon={room.guildIcon} name={room.guildName || room.channelName} size={32} />
-                    <div className={cl("room-names")}>
-                        <span className={cl("room-guild")}>{room.guildName || "Direct call"}</span>
-                        <span className={cl("room-channel")}><VoiceChannelIcon size={14} /> {room.channelName}</span>
-                    </div>
-                    <JoinButton room={room} />
-                </div>
+        <Button
+            size="small"
+            variant="secondary"
+            title="Join one of the rooms of this replay"
+            aria-haspopup="menu"
+            onClick={(e: MouseEvent) => ContextMenuApi.openContextMenu(e, () => (
+                <Menu.Menu navId="vc-vr-rooms" onClose={ContextMenuApi.closeContextMenu} aria-label="Rooms of this replay">
+                    {unique.map((room, i) => {
+                        const { canJoin, isConnected } = roomState(room);
+                        return (
+                            <Menu.MenuItem
+                                key={i}
+                                id={`vc-vr-room-${i}`}
+                                label={`${isConnected ? "Connected to" : "Join"} ${room.channelName}`}
+                                disabled={!canJoin}
+                                action={() => VoiceActions.selectVoiceChannel(room.channelId)}
+                            />
+                        );
+                    })}
+                </Menu.Menu>
             ))}
-        </div>
+        >
+            <VoiceChannelIcon size={16} /> {unique.length} Rooms
+        </Button>
     );
 }
 
@@ -532,9 +538,13 @@ function Player({ data, onDeleted, onShowPerson }: { data: LoadedReplay; onDelet
             }))
         ].sort((a, b) => a.t - b.t);
 
-        // Labels of markers that sit almost on top of the next one would overlap, so only the last of them keeps its label
-        const minGap = meta.durationMs * 0.06;
-        const labeled = list.map((m, i) => list[i + 1] && list[i + 1].t - m.t < minGap ? { ...m, label: "" } : m);
+        // A label only shows when it has room after the last one. The others are still named when you point at their line
+        let last = -Infinity;
+        const labeled = list.map(m => {
+            if (m.t - last < meta.durationMs * LABEL_SHARE) return { ...m, label: "" };
+            last = m.t;
+            return m;
+        });
         return [...labeled, ...moments.map(t => ({ t, kind: "moment" as const, label: "", title: `You marked this moment at ${formatTime(t)}` }))];
     }, [meta, rooms, moments]);
     const [soundDurations, setSoundDurations] = useState<Record<string, number>>({});
@@ -565,6 +575,8 @@ function Player({ data, onDeleted, onShowPerson }: { data: LoadedReplay; onDelet
     const audibleLanes = useMemo(() => audibleSources(lanes, soundboard, media), [lanes, soundboard, media]);
     const selfId = lanes.find(l => l.isSelf)?.participant.id;
 
+    const [showsSounds, setShowsSounds] = useState(lastShowsSounds);
+    const [showsLegend, setShowsLegend] = useState(lastShowsLegend);
     const [speed, setSpeed] = useState(lastSpeed);
     const [skipsSilence, setSkipsSilence] = useState(lastSkipsSilence);
     useEffect(() => {
@@ -693,7 +705,9 @@ function Player({ data, onDeleted, onShowPerson }: { data: LoadedReplay; onDelet
         onDeleted();
     };
 
+    const guildNames = [...new Set(rooms.map(r => r.guildName).filter(Boolean))].join(", ");
     const speakingNow = lanes.filter(l => isInside(l.speaking, ms));
+    const labeled = markers.filter(m => m.label);
     const tickStep = pickTickStep(durationMs);
     const ticks: number[] = [];
     for (let t = 0; t <= durationMs; t += tickStep) ticks.push(t);
@@ -733,12 +747,13 @@ function Player({ data, onDeleted, onShowPerson }: { data: LoadedReplay; onDelet
         <div className={cl("player")} ref={rootRef} onKeyDown={onKeyDown} tabIndex={-1}>
             <header className={cl("player-head")}>
                 <div className={cl("player-heading")}>
-                    <h2 className={cl("player-title")}>{rooms.map(r => r.channelName).join(" → ")}</h2>
+                    <h2 className={cl("player-title")} title={rooms.map(r => r.channelName).join(" → ")}>{rooms.map(r => r.channelName).join(" → ")}</h2>
                     <div className={cl("player-sub")}>
-                        {`${formatDate(meta.createdAt)} · ${formatTime(durationMs)} · `}{lanes.length} {lanes.length === 1 ? "person" : "people"}
+                        {`${formatDate(meta.createdAt)} · ${formatTime(durationMs)} · `}{lanes.length} {lanes.length === 1 ? "person" : "people"}{guildNames && ` · ${guildNames}`}
                     </div>
                 </div>
                 <div className={cl("player-actions")}>
+                    <RoomsButton rooms={rooms} />
                     <Button size="small" onClick={() => { engine.pause(); setPlaying(false); openExportModal({ meta, mix: data.mix, you: data.you, lanes, volumes, otherSounds, soundDurations }); }}>
                         <VideoIcon size={16} /> Export
                     </Button>
@@ -756,8 +771,6 @@ function Player({ data, onDeleted, onShowPerson }: { data: LoadedReplay; onDelet
                 </div>
             </header>
 
-            <RoomStrip rooms={rooms} />
-
             <div className={cl("transport")}>
                 <button className={cl("play")} onClick={togglePlay} aria-label={playing ? "Pause" : "Play"}>
                     {playing ? <PauseIcon size={20} /> : <PlayIcon size={20} />}
@@ -771,52 +784,69 @@ function Player({ data, onDeleted, onShowPerson }: { data: LoadedReplay; onDelet
                     ))}
                 </div>
                 <SeekBar engine={engine} ms={ms} durationMs={durationMs} />
-                <div className={cl("tracks")}>
-                    <span className={cl("tracks-label")}>Other sounds</span>
-                    <VolumeControl
-                        label="other sounds"
-                        value={otherSounds}
-                        title="Audio while nobody is talking, like notification sounds and the soundboard"
-                        onChange={setOtherSounds}
-                    />
-                </div>
-                {soundboard.length > 0 && (
-                    <div className={cl("tracks")}>
-                        <span className={cl("tracks-label")}>Soundboard</span>
-                        <VolumeControl
-                            label="soundboard sounds"
-                            value={volumes[SOUNDBOARD_KEY] ?? 100}
-                            title="Soundboard sounds played in the call"
-                            onChange={value => setVolumes(v => ({ ...v, [SOUNDBOARD_KEY]: value }))}
-                        />
-                    </div>
-                )}
-                {media.length > 0 && (
-                    <div className={cl("tracks")}>
-                        <span className={cl("tracks-label")}>Videos</span>
-                        <VolumeControl
-                            label="videos you played"
-                            value={volumes[MEDIA_KEY] ?? 100}
-                            title="Sound of videos and audio files you played from the chat"
-                            onChange={value => setVolumes(v => ({ ...v, [MEDIA_KEY]: value }))}
-                        />
-                    </div>
-                )}
-                {activities.some(row => row.heard.length) && (
-                    <div className={cl("tracks")}>
-                        <span className={cl("tracks-label")}>Activities</span>
-                        <VolumeControl
-                            label="activities"
-                            value={volumes[ACTIVITY_KEY] ?? 100}
-                            title="Sound of the activity you had open, while nobody is talking over it"
-                            onChange={value => setVolumes(v => ({ ...v, [ACTIVITY_KEY]: value }))}
-                        />
+                <button type="button" className={cl("even")} aria-expanded={showsSounds} title="Volumes of the soundboard, videos and other sounds" onClick={() => setShowsSounds(lastShowsSounds = !showsSounds)}>
+                    Sounds {showsSounds ? "▴" : "▾"}
+                </button>
+                {showsSounds && (
+                    <div className={cl("sounds")}>
+                        <div className={cl("tracks")}>
+                            <span className={cl("tracks-label")}>Other sounds</span>
+                            <VolumeControl
+                                label="other sounds"
+                                value={otherSounds}
+                                title="Audio while nobody is talking, like notification sounds and the soundboard"
+                                onChange={setOtherSounds}
+                            />
+                        </div>
+                        {soundboard.length > 0 && (
+                            <div className={cl("tracks")}>
+                                <span className={cl("tracks-label")}>Soundboard</span>
+                                <VolumeControl
+                                    label="soundboard sounds"
+                                    value={volumes[SOUNDBOARD_KEY] ?? 100}
+                                    title="Soundboard sounds played in the call"
+                                    onChange={value => setVolumes(v => ({ ...v, [SOUNDBOARD_KEY]: value }))}
+                                />
+                            </div>
+                        )}
+                        {media.length > 0 && (
+                            <div className={cl("tracks")}>
+                                <span className={cl("tracks-label")}>Videos</span>
+                                <VolumeControl
+                                    label="videos you played"
+                                    value={volumes[MEDIA_KEY] ?? 100}
+                                    title="Sound of videos and audio files you played from the chat"
+                                    onChange={value => setVolumes(v => ({ ...v, [MEDIA_KEY]: value }))}
+                                />
+                            </div>
+                        )}
+                        {activities.some(row => row.heard.length) && (
+                            <div className={cl("tracks")}>
+                                <span className={cl("tracks-label")}>Activities</span>
+                                <VolumeControl
+                                    label="activities"
+                                    value={volumes[ACTIVITY_KEY] ?? 100}
+                                    title="Sound of the activity you had open, while nobody is talking over it"
+                                    onChange={value => setVolumes(v => ({ ...v, [ACTIVITY_KEY]: value }))}
+                                />
+                            </div>
+                        )}
                     </div>
                 )}
             </div>
 
             <div className={cl("now")}>
-                <span>
+                {chat.length > 0 && (
+                    <div className={cl("tabs")} role="tablist" aria-label="Replay view">
+                        <button role="tab" aria-selected={tab === "timeline"} className={cl("tab", tab === "timeline" && "tab-on")} onClick={() => setTab("timeline")}>
+                            Timeline
+                        </button>
+                        <button role="tab" aria-selected={tab === "chat"} className={cl("tab", tab === "chat" && "tab-on")} onClick={() => { setFocusMessage(null); setTab("chat"); }}>
+                            <ChatIcon size={14} /> Chat · {chat.filter(m => m.sentInReplay).length}
+                        </button>
+                    </div>
+                )}
+                <span className={cl("now-text")}>
                     {soloLane
                         ? soloLane.isSelf && meta.hasYou
                             ? <>Solo: <b>{soloLane.participant.name}</b>. Playing only your own mic track.</>
@@ -854,17 +884,6 @@ function Player({ data, onDeleted, onShowPerson }: { data: LoadedReplay; onDelet
                 </div>
             )}
 
-            {chat.length > 0 && (
-                <div className={cl("tabs")} role="tablist" aria-label="Replay view">
-                    <button role="tab" aria-selected={tab === "timeline"} className={cl("tab", tab === "timeline" && "tab-on")} onClick={() => setTab("timeline")}>
-                        Timeline
-                    </button>
-                    <button role="tab" aria-selected={tab === "chat"} className={cl("tab", tab === "chat" && "tab-on")} onClick={() => { setFocusMessage(null); setTab("chat"); }}>
-                        <ChatIcon size={14} /> Chat · {chat.filter(m => m.sentInReplay).length}
-                    </button>
-                </div>
-            )}
-
             {tab === "chat" && chat.length > 0 ? (
                 <ChatView messages={chat} lanes={lanes} participants={participants} guildId={nicknameGuildId} ms={ms} focusId={focusMessage} onSeekMs={t => engine.seek(t / 1000)} />
             ) : lanes.length ? (
@@ -879,14 +898,17 @@ function Player({ data, onDeleted, onShowPerson }: { data: LoadedReplay; onDelet
                                     Undo
                                 </button>
                             )}
+                            <button type="button" className={cl("even", "legend-toggle")} aria-expanded={showsLegend} title="What the colors and signs mean" onClick={() => setShowsLegend(lastShowsLegend = !showsLegend)}>
+                                Legend
+                            </button>
                         </div>
                         <div className={cl("axis-track")}>
-                            {markers.filter(m => m.label).map(m => (
+                            {labeled.map(m => (
                                 <span key={`${m.kind}${m.t}`} className={cl("axis-marker", `axis-marker-${m.kind}`)} style={{ left: percent(m.t, durationMs) }} title={m.title}>
                                     {m.label}
                                 </span>
                             ))}
-                            {ticks.map(t => <span key={t} className={cl("tick")} style={{ left: percent(t, durationMs) }}>{formatTime(t)}</span>)}
+                            {ticks.map(t => <span key={t} className={cl("tick")} style={{ left: percent(t, durationMs) }}>{!labeled.some(m => t > m.t - durationMs * 0.12 && t < m.t + durationMs * 0.08) && formatTime(t)}</span>)}
                         </div>
                     </div>
                     <div className={cl("lanes")}>
@@ -907,7 +929,7 @@ function Player({ data, onDeleted, onShowPerson }: { data: LoadedReplay; onDelet
                         )}
                         {showAudience && listenerLanes.map(renderLane)}
                     </div>
-                    <div className={cl("legend")}>
+                    {showsLegend && <div className={cl("legend")}>
                         <span><i className={cl("swatch", "swatch-speech")} /> Talking</span>
                         <span><i className={cl("swatch", "swatch-muted")} /> Muted</span>
                         <span><i className={cl("swatch", "swatch-deafened")} /> Deafened</span>
@@ -925,7 +947,7 @@ function Player({ data, onDeleted, onShowPerson }: { data: LoadedReplay; onDelet
                         {media.length > 0 && <span><i className={cl("swatch", "swatch-media")} /> Video you played (its sound)</span>}
                         {activities.length > 0 && <span><i className={cl("swatch", "swatch-activity")} /> Activity <i className={cl("swatch", "swatch-activity-heard")} /> Its sound is in the recording</span>}
                         <span className={cl("legend-keys")}>Volumes apply while that person talks · overlapping speech uses the lowest volume</span>
-                    </div>
+                    </div>}
                 </div>
             ) : (
                 <div className={cl("empty")}>No voice activity was recorded in this replay.</div>
