@@ -43,6 +43,7 @@ VoiceTimeMachine keeps the last minutes of your voice channel while you talk. Wh
 - **All day, on its own.** One file per hour in a folder per day. Files grow every 5 minutes, so little is lost. Old automatic files are deleted after 7 days, or whenever you choose. What you save yourself is never deleted.
 - **Small files.** Once an hour is complete, its file becomes about 10 times smaller on its own.
 - **Your own voice too.** Only while Discord is really sending it, so mute and push to talk are respected.
+- **Mark a moment.** Press `Ctrl+Alt+Shift+M` when something good happens, and find it again with one click instead of searching an hour.
 - **Survives a crash.** The recording is mirrored to disk every 10 seconds and offered back when Discord starts again. Leaving and rejoining a call continues it.
 
 ### Look back
@@ -50,6 +51,8 @@ VoiceTimeMachine keeps the last minutes of your voice channel while you talk. Wh
 - **A timeline for every person.** Who talked, muted, deafened, joined and left, and when.
 - **Solo.** Hear one person alone. The moments when others talk over them are skipped, or kept if you want.
 - **A volume for every person**, and for soundboard sounds, screen shares and videos.
+- **Even out volumes.** One button raises quiet people and lowers loud ones. Only when you press it, and with an undo.
+- **1.5x and 2x** without high voices, and a switch that skips silence.
 - **Screen share sound**, for the streams you watched.
 - **Activities.** See which one was open, such as Watch Together, and who took part. Its sound has a volume of its own, and one button opens the same activity again.
 - **Soundboard.** See who played what, play a sound alone, or download it.
@@ -57,7 +60,7 @@ VoiceTimeMachine keeps the last minutes of your voice channel while you talk. Wh
 - **Find anything.** Sort by server, or search for a person. Right click someone for their profile, their ID and every call they were in.
 - **Back to the room.** The server and channel are saved with the replay, with a button to join again.
 
-<img src="docs/images/activity.png" alt="The timeline with a row for Watch Together, above the people in the call" width="720">
+<img src="docs/images/activity.png" alt="The timeline with a row for Watch Together, two marked moments and the speed buttons" width="720">
 
 ### The chat, too
 
@@ -73,6 +76,7 @@ Messages, pictures, animated stickers, custom emojis, replies, reactions, edits,
 
 - **Made inside Discord.** No editor, and nothing else to install.
 - **Cut it by ear.** Drag the start and end on the drawn sound, and hear the clip before you export it.
+- **Only the sound**, if you do not need the picture.
 - **480p to 1080p, up to 30 fps.** See the usual file size before you start.
 - **In your colors.** The video follows your Discord theme.
 - **Big rooms.** Draws up to 200 people, and stages with their audience.
@@ -144,6 +148,7 @@ The plugin is under active development. When a new version is out, it tells you,
 | Click the button | Save a replay |
 | Right click the button | Open the viewer, save a shorter clip, or open the folder |
 | Press `Ctrl+Alt+Shift+R` | Save from anywhere |
+| Press `Ctrl+Alt+Shift+M` | Mark this moment |
 | Click a name in the viewer | Open the profile |
 | Click **Solo** | Hear only that person |
 | Click a sound on the timeline | Play it alone |

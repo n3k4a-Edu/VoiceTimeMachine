@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.4.0
+
+- **Mark a moment.** Press `Ctrl+Alt+Shift+M` when something good happens, also from inside a game. The moment gets a star in the timeline and the list, one click goes to 10 seconds before it, and Export can cut around it
+- **1.5x and 2x**, with voices at their normal pitch, and **Skip silence**
+- **Sound only.** Export a small Ogg file instead of a video
+- **Even out volumes** raises quiet people and lowers loud ones. It only happens when you press it, people you turned down to 0 stay silent, and **Undo** takes it back
+- Fixed: **Save File** did nothing when a clip started or ended between two seconds, which dragging the start or end usually does
+- Fixed: a mistyped shortcut could take a letter away from every app. Such shortcuts are refused now
+- Videos and sound you exported stay when their automatic recording is deleted for its age
+
 ## 1.3.0
 
 - **Hear a clip before you export it.** Export Video now draws the sound of the recording. Drag its start and end, play it, or press **Start Here** and **End Here** while you listen. Zoom in for an exact cut, down to a tenth of a second. It plays with the volumes that you set in the viewer, and shows who is talking
