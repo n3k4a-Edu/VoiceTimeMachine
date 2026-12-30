@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.4.1
+
+- **More room for the people in the call.** A replay that went through many rooms could fill the window with its Join buttons and leave almost nothing for the timeline. The rooms are now behind one button, and the volumes of other sounds and the legend open when you need them
+- Room names above the timeline no longer cover each other or the times
+
 ## 1.4.0
 
 - **Mark a moment.** Press `Ctrl+Alt+Shift+M` when something good happens, also from inside a game. The moment gets a star in the timeline and the list, one click goes to 10 seconds before it, and Export can cut around it
