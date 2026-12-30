@@ -17,7 +17,7 @@ import { openSendPicker, sendToVoiceChat } from "./send";
 import { formatExact, formatTime, Lane } from "./timeline";
 import { MIN_CLIP_MS, Trimmer } from "./trimmer";
 import type { ReplayMeta } from "./types";
-import { exportVideo, VideoQuality } from "./video";
+import { exportSound, exportVideo, soundBitrate, VideoQuality } from "./video";
 
 const cl = classNameFactory("vc-vr-");
 const MB = 1024 * 1024;
@@ -25,6 +25,9 @@ const MB = 1024 * 1024;
 const UPLOAD_LIMITS_MB: Record<number, number> = { 0: 10, 1: 50, 2: 500, 3: 50 };
 // Stay a little under the limit, Discord counts the whole request
 const BUDGET_SHARE = 0.95;
+
+type Format = "Video" | "Sound only";
+const FORMATS: Format[] = ["Video", "Sound only"];
 
 const QUALITY_KEY = "VoiceTimeMachine_exportQuality";
 
@@ -87,7 +90,7 @@ export interface ExportRequest {
 type Phase =
     | { kind: "idle"; }
     | { kind: "working"; stage: string; fraction: number; }
-    | { kind: "done"; file: File; url: string; audioBitrate: number; quality: QualityChoice; clip: string; savedPath: string | null; }
+    | { kind: "done"; file: File; url: string; audioBitrate: number; quality: QualityChoice; clip: string; isSound: boolean; savedPath: string | null; }
     | { kind: "error"; message: string; };
 
 // Accepts "m:ss", "h:mm:ss" or plain seconds
@@ -101,6 +104,8 @@ function ExportModal({ modalProps, request }: { modalProps: any; request: Export
     const { meta } = request;
     const [from, setFrom] = useState("0:00");
     const [to, setTo] = useState(formatTime(meta.durationMs));
+    const [format, setFormat] = useState<Format>("Video");
+    const isSound = format === "Sound only";
     const [phase, setPhase] = useState<Phase>({ kind: "idle" });
     const [choice, setChoice] = useState<QualityChoice>(PRESETS[1].choice);
     const abort = useRef<AbortController | null>(null);
@@ -128,7 +133,7 @@ function ExportModal({ modalProps, request }: { modalProps: any; request: Export
     // Video is kept at one quality, so its size follows how much happens on screen; more fps adds frames while people talk
     const seconds = rangeValid ? (Math.min(endMs!, meta.durationMs) - startMs!) / 1000 : 0;
     const quality = toQuality(choice);
-    const typicalMb = seconds * (TYPICAL_VIDEO_BITRATE[choice.height] * (1 + (choice.fps - 10) / 40) + (quality.audioBitrate ?? 64_000)) / 8 / MB;
+    const typicalMb = seconds * ((isSound ? 0 : TYPICAL_VIDEO_BITRATE[choice.height] * (1 + (choice.fps - 10) / 40)) + (quality.audioBitrate ?? (isSound && seconds ? soundBitrate(limitMb * MB * BUDGET_SHARE, seconds * 1000) : 64_000))) / 8 / MB;
     const audioMb = quality.audioBitrate ? seconds * quality.audioBitrate / 8 / MB : 0;
 
     // Closing the dialog stops a running export
@@ -148,7 +153,7 @@ function ExportModal({ modalProps, request }: { modalProps: any; request: Export
         setPhase({ kind: "working", stage: "Starting", fraction: 0 });
 
         try {
-            const result = await exportVideo({
+            const result = await (isSound ? exportSound : exportVideo)({
                 ...request,
                 startMs: startMs!,
                 endMs: Math.min(endMs!, meta.durationMs),
@@ -160,8 +165,8 @@ function ExportModal({ modalProps, request }: { modalProps: any; request: Export
             // Ids can start with their day folder, which a file name can't hold
             const isWhole = startMs === 0 && endMs! >= Math.floor(meta.durationMs / 1000) * 1000;
             const clip = isWhole ? "" : `${formatExact(startMs!)} to ${formatExact(endMs!)}`.replaceAll(":", "-");
-            const file = new File([result.blob], `${meta.id.split("/").pop()}${clip && ` [${clip}]`}.webm`, { type: "video/webm" });
-            setPhase({ kind: "done", file, url: URL.createObjectURL(result.blob), audioBitrate: result.audioBitrate, quality: choice, clip, savedPath: null });
+            const file = new File([result.blob], `${meta.id.split("/").pop()}${clip && ` [${clip}]`}.${isSound ? "ogg" : "webm"}`, { type: result.blob.type });
+            setPhase({ kind: "done", file, url: URL.createObjectURL(result.blob), audioBitrate: result.audioBitrate, quality: choice, clip, isSound, savedPath: null });
         } catch (e) {
             if (controller.signal.aborted) setPhase({ kind: "idle" });
             else setPhase({ kind: "error", message: e instanceof Error ? e.message : String(e) });
@@ -170,15 +175,19 @@ function ExportModal({ modalProps, request }: { modalProps: any; request: Export
 
     const save = async () => {
         if (phase.kind !== "done") return;
-        const path = await Native.saveVideo(meta.id, phase.clip, new Uint8Array(await phase.file.arrayBuffer()));
-        setPhase({ ...phase, savedPath: path });
-        showToast({ text: "Video saved next to the replay", variant: "success" });
+        try {
+            const path = await Native.saveExport(meta.id, phase.clip, phase.isSound, new Uint8Array(await phase.file.arrayBuffer()));
+            setPhase({ ...phase, savedPath: path });
+            showToast({ text: "Saved next to the replay", variant: "success" });
+        } catch (e) {
+            showToast({ text: `It could not be saved: ${e instanceof Error ? e.message : e}`, variant: "critical" });
+        }
     };
 
     return (
         <ModalRoot {...modalProps} size={ModalSize.MEDIUM} className={cl("export")}>
             <ModalHeader className={cl("header")}>
-                <h1 className={cl("title")}>Export Video</h1>
+                <h1 className={cl("title")}>Export</h1>
                 <ModalCloseButton onClick={modalProps.onClose} />
             </ModalHeader>
             <ModalContent className={cl("export-content")}>
@@ -202,14 +211,17 @@ function ExportModal({ modalProps, request }: { modalProps: any; request: Export
                             </label>
                         </div>
                         <div className={cl("quality")}>
-                            <Choices label="Quality" options={PRESETS} value={preset ?? null} render={p => p.label} onChange={p => pickChoice(p.choice)} />
-                            <div className={cl("quality-hint")}>{preset ? preset.hint : "Custom"}</div>
-                            <Choices label="Resolution" options={RESOLUTIONS} value={choice.height} render={h => `${h}p`} onChange={height => pickChoice({ ...choice, height })} />
-                            <Choices label="Smoothness" options={SMOOTHNESS} value={choice.fps} render={fps => `${fps} fps`} onChange={fps => pickChoice({ ...choice, fps })} />
+                            <Choices<Format> label="Make a" options={FORMATS} value={format} render={f => f} onChange={setFormat} />
+                            {!isSound && <>
+                                <Choices label="Quality" options={PRESETS} value={preset ?? null} render={p => p.label} onChange={p => pickChoice(p.choice)} />
+                                <div className={cl("quality-hint")}>{preset ? preset.hint : "Custom"}</div>
+                                <Choices label="Resolution" options={RESOLUTIONS} value={choice.height} render={h => `${h}p`} onChange={height => pickChoice({ ...choice, height })} />
+                                <Choices label="Smoothness" options={SMOOTHNESS} value={choice.fps} render={fps => `${fps} fps`} onChange={fps => pickChoice({ ...choice, fps })} />
+                            </>}
                             <Choices label="Audio" options={AUDIO} value={choice.audio} render={a => a ? `${a / 1000} kbps` : "Auto"} onChange={audio => pickChoice({ ...choice, audio })} />
                             {rangeValid && (
                                 <div className={cl("quality-estimate")}>
-                                    Usually about {typicalMb < 1 ? typicalMb.toFixed(1) : Math.round(typicalMb)} MB. Quiet moments take almost no space; lots of talking, chat pictures or crowds make it bigger.
+                                    Usually about {typicalMb < 1 ? typicalMb.toFixed(1) : Math.round(typicalMb)} MB.{!isSound && " Quiet moments take almost no space; lots of talking, chat pictures or crowds make it bigger."}
                                     {audioMb > limitMb * BUDGET_SHARE
                                         ? <b className={cl("quality-warning")}> The audio alone is over your {limitMb} MB upload limit, so you can save it but not send it.</b>
                                         : typicalMb > limitMb * BUDGET_SHARE && <span className={cl("quality-warning")}> It may go over your {limitMb} MB upload limit; you can still save it.</span>}
@@ -218,14 +230,14 @@ function ExportModal({ modalProps, request }: { modalProps: any; request: Export
                         </div>
                         <ul className={cl("export-notes")}>
                             <li>{choice.audio ? `Audio at ${choice.audio / 1000} kbps.` : `Auto audio picks the best quality that fits your ${limitMb} MB upload limit.`}</li>
-                            <li>Shows who is talking, joining and leaving, with the real time of every moment.</li>
+                            <li>{isSound ? "An Ogg file with no picture, which plays in Discord and most players." : "Shows who is talking, joining and leaving, with the real time of every moment."}</li>
                             <li>Uses the volumes you set in the viewer.</li>
                         </ul>
                         {!rangeValid && <div className={cl("export-error")}>Enter a range of at least one second inside 0:00 – {formatTime(meta.durationMs)}.</div>}
                         {phase.kind === "error" && <div className={cl("export-error")}>{phase.message}</div>}
                         <div className={cl("export-actions")}>
                             <Button variant="secondary" onClick={modalProps.onClose}>Cancel</Button>
-                            <Button disabled={!rangeValid} onClick={create}>Create Video</Button>
+                            <Button disabled={!rangeValid} onClick={create}>{isSound ? "Create Sound File" : "Create Video"}</Button>
                         </div>
                     </>
                 )}
@@ -243,11 +255,12 @@ function ExportModal({ modalProps, request }: { modalProps: any; request: Export
                 )}
 
                 {phase.kind === "done" && (() => {
+                    const Preview = phase.isSound ? "audio" : "video";
                     const tooBig = phase.file.size > limitMb * MB * BUDGET_SHARE;
                     return <>
-                        <video className={cl("export-preview")} src={phase.url} controls onPlay={() => setPlayback(previewOwner, true)} onPause={() => setPlayback(previewOwner, false)} onEnded={() => setPlayback(previewOwner, false)} />
+                        <Preview className={cl("export-preview")} src={phase.url} controls onPlay={() => setPlayback(previewOwner, true)} onPause={() => setPlayback(previewOwner, false)} onEnded={() => setPlayback(previewOwner, false)} />
                         <div className={cl("export-stage")}>
-                            {phase.quality.height}p · {phase.quality.fps} fps · {(phase.file.size / MB).toFixed(1)} MB · audio {Math.round(phase.audioBitrate / 1000)} kbps
+                            {!phase.isSound && `${phase.quality.height}p · ${phase.quality.fps} fps · `}{(phase.file.size / MB).toFixed(1)} MB · audio {Math.round(phase.audioBitrate / 1000)} kbps
                             {phase.savedPath && <> · saved</>}
                         </div>
                         {tooBig && (
@@ -257,7 +270,7 @@ function ExportModal({ modalProps, request }: { modalProps: any; request: Export
                         )}
                         <div className={cl("export-actions")}>
                             {phase.savedPath
-                                ? <Button variant="secondary" onClick={() => Native.showVideo()}>Show File</Button>
+                                ? <Button variant="secondary" onClick={() => Native.showExport()}>Show File</Button>
                                 : <Button variant="secondary" onClick={save}>Save File</Button>}
                             <Button variant="secondary" onClick={() => setPhase({ kind: "idle" })}>Change Quality</Button>
                             {lastRoom?.channelId && (

@@ -7,6 +7,7 @@
 import { DEAFEN_PATH, MIC_OFF_PATH, SCREEN_PATH, VOICE_CHANNEL_PATH } from "./icons";
 import { resolveIdentity } from "./identity";
 import { lottieFrames } from "./lottie";
+import { encodeOpus } from "./opus";
 import { DEFAULT_SOUND_MS } from "./soundboard";
 import { ACTIVITY_KEY, buildChat, ChatMessage, contentAt, EMOJI_TOKEN, formatTime, heardActivities, isInside, Lane, MEDIA_KEY, mediaSegments, mergeSegments, onlyEmoji, reactionsAt, screenKey, Segment, SOUNDBOARD_KEY, soundboardSegments } from "./timeline";
 import type { ReplayMeta, Room } from "./types";
@@ -240,6 +241,30 @@ export interface ExportOptions {
     onProgress(stage: string, fraction: number): void;
     signal: AbortSignal;
 }
+
+// The same sound without a picture, much smaller and done in moments
+export async function exportSound(options: ExportOptions): Promise<ExportResult> {
+    const { startMs, endMs, budgetBytes, quality, onProgress, signal } = options;
+    const durationMs = endMs - startMs;
+    const audioBitrate = quality.audioBitrate ?? soundBitrate(budgetBytes, durationMs);
+    const mixer = mixForExport(options);
+    let done = 0;
+    const file = await encodeOpus(async (_, frames) => {
+        const pcm = Int16Array.from(mixer.next(frames), value => Math.round(value * 32767));
+        done += frames;
+        return pcm;
+    }, mixer.frames, audioBitrate, async () => {
+        onProgress("Encoding audio", done / mixer.frames);
+        await new Promise(r => setTimeout(r, 0));
+        if (signal.aborted) throw new DOMException("Export cancelled", "AbortError");
+    });
+    if (signal.aborted) throw new DOMException("Export cancelled", "AbortError");
+    return { blob: new Blob([file as BlobPart], { type: "audio/ogg" }), durationMs, audioBitrate };
+}
+
+const fittingBitrate = (bytes: number, durationMs: number) => Math.max(MIN_AUDIO_BITRATE, Math.min(AUTO_AUDIO_MAX, Math.floor(bytes * 8 / (durationMs / 1000))));
+
+export const soundBitrate = (budgetBytes: number, durationMs: number) => fittingBitrate(budgetBytes * (1 - OVERHEAD), durationMs);
 
 export interface ExportResult {
     blob: Blob;
@@ -1217,9 +1242,7 @@ export async function exportVideo(options: ExportOptions): Promise<ExportResult>
     // Automatic audio takes whatever room is left in the upload budget. A file that can't fit is still made,
     // so it can be saved even when it is too big to send
     const videoBytes = frames.reduce((n, f) => n + f.data.length, 0);
-    const seconds = durationMs / 1000;
-    const audioBitrate = quality.audioBitrate
-        ?? Math.max(MIN_AUDIO_BITRATE, Math.min(AUTO_AUDIO_MAX, Math.floor(((budgetBytes * (1 - OVERHEAD)) - videoBytes) * 8 / seconds)));
+    const audioBitrate = quality.audioBitrate ?? fittingBitrate(budgetBytes * (1 - OVERHEAD) - videoBytes, durationMs);
 
     onProgress("Mixing audio", 0.72);
     const mixer = mixForExport(options);

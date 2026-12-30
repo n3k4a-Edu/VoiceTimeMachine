@@ -10,9 +10,9 @@ import { useEffect, useMemo, useRef, useState } from "@webpack/common";
 import type { KeyboardEvent, PointerEvent } from "react";
 
 import { createEngine } from "./engine";
-import { MinusIcon, PauseIcon, PlayIcon, PlusIcon } from "./icons";
+import { MinusIcon, PauseIcon, PlayIcon, PlusIcon, StarIcon } from "./icons";
 import { DEFAULT_SOUND_MS } from "./soundboard";
-import { audibleSources, formatExact, isInside, Lane, mediaSegments, othersVolumeAt, soundboardSegments } from "./timeline";
+import { audibleSources, formatExact, formatTime, isInside, Lane, markedMoments, mediaSegments, othersVolumeAt, soundboardSegments } from "./timeline";
 import type { ReplayMeta } from "./types";
 import { loudness, PEAK_MS } from "./waveform";
 
@@ -24,6 +24,9 @@ const MIN_VIEW_MS = 5000;
 const ZOOM_STEP = 2;
 // After moving the end, playing starts this long before it, so you hear what the clip ends with
 const END_PREVIEW_MS = 3000;
+// The part of the recording a marked moment stands for
+const MOMENT_BEFORE_MS = 30_000;
+const MOMENT_AFTER_MS = 5000;
 export const MIN_CLIP_MS = 1000;
 
 interface TrimmerProps {
@@ -228,6 +231,19 @@ export function Trimmer({ meta, mix, you, lanes, volumes, otherSounds, soundDura
         );
     };
 
+    const moments = useMemo(() => markedMoments(meta), [meta]);
+    const cutAround = (t: number) => {
+        engine.pause();
+        const second = Math.round(t / 1000) * 1000;
+        const start = Math.max(0, second - MOMENT_BEFORE_MS);
+        const end = Math.min(durationMs, second + MOMENT_AFTER_MS);
+        onStart(start);
+        onEnd(end);
+        live.current = { startMs: start, endMs: end };
+        seek(start);
+        setView(clampView(start - MOMENT_AFTER_MS, end - start + 2 * MOMENT_AFTER_MS));
+    };
+
     const talking = lanes.filter(l => isInside(l.speaking, ms)).map(l => l.participant.name);
     const percent = (t: number) => clamp(position(t), 0, 100);
 
@@ -251,6 +267,7 @@ export function Trimmer({ meta, mix, you, lanes, volumes, otherSounds, soundDura
             >
                 <canvas ref={canvas} className={cl("trim-canvas")} aria-hidden="true" />
                 <div className={cl("trim-kept")} style={{ left: `${percent(startMs)}%`, right: `${100 - percent(endMs)}%` }} />
+                {moments.filter(isShown).map(t => <div key={t} className={cl("trim-moment")} style={{ left: `${position(t)}%` }} />)}
                 {isShown(ms) && <div className={cl("trim-playhead")} style={{ left: `${position(ms)}%` }} />}
                 {handle("start")}
                 {handle("end")}
@@ -260,6 +277,16 @@ export function Trimmer({ meta, mix, you, lanes, volumes, otherSounds, soundDura
                 <span className={cl("trim-talking")}>{!peaks ? "Drawing the sound…" : talking.length ? <>Talking: <b>{talking.join(", ")}</b></> : "Nobody is talking here"}</span>
                 <span>{formatExact(view.from + view.length)}</span>
             </div>
+            {moments.length > 0 && (
+                <div className={cl("moments")}>
+                    <span>Cut around</span>
+                    {moments.map(t => (
+                        <button key={t} type="button" className={cl("moment")} title="From 30 seconds before this moment to 5 seconds after it" onClick={() => cutAround(t)}>
+                            <StarIcon size={12} /> {formatTime(t)}
+                        </button>
+                    ))}
+                </div>
+            )}
             <div className={cl("trim-controls")}>
                 <button type="button" className={cl("play")} onClick={toggle} aria-label={playing ? "Pause" : "Play"}>
                     {playing ? <PauseIcon size={20} /> : <PlayIcon size={20} />}

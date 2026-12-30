@@ -78,7 +78,9 @@ export type ReplayEvent =
     // playId tells apart several plays; info comes with the start of each one
     | { t: number; type: "media"; userId: string; playId: string; on: boolean; info?: MediaInfo; }
     // The person taking part in an activity of the voice channel. isHeard is set for the one open in your own Discord, as its sound is in the recording
-    | { t: number; type: "activity"; userId: string; applicationId: string; on: boolean; isHeard?: boolean; info?: ActivityInfo; };
+    | { t: number; type: "activity"; userId: string; applicationId: string; on: boolean; isHeard?: boolean; info?: ActivityInfo; }
+    // You marked this moment to find it again
+    | { t: number; type: "moment"; userId: string; };
 
 export interface Participant {
     id: string;
@@ -174,6 +176,8 @@ export interface ReplaySummary {
     people: { id: string; name: string; username: string; }[];
     recovered: boolean;
     auto: boolean;
+    // How many moments you marked in it
+    moments: number;
 }
 
 export interface SaveResult {
@@ -203,6 +207,7 @@ export interface ReplayStatus {
     bufferedSeconds: number;
     maxSeconds: number;
     lastSave: SaveResult | null;
+    lastMoment: { id: number; ok: boolean; } | null;
     hotkeyError: string | null;
     recovery: RecoveryInfo | null;
     autoSave: { minutes: number; lastAt: number | null; lastError: string | null; };

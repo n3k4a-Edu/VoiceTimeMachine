@@ -58,7 +58,8 @@ export const createBufferState = (): BufferState => ({
 export const msToFrames = (ms: number) => Math.round(ms * SAMPLE_RATE / 1000);
 export const framesToMs = (frames: number) => frames * 1000 / SAMPLE_RATE;
 export const chunkEnd = (chunk: Chunk) => chunk.startMs + framesToMs(chunk.pcm.length);
-const eventKey = (event: ReplayEvent) => `${event.type}:${event.userId}${event.type === "activity" ? `:${event.applicationId}` : ""}`;
+// What an event is about. A newer one with the same key replaces it
+export const eventKey = (event: ReplayEvent) => `${event.type}:${event.userId}${event.type === "activity" ? `:${event.applicationId}` : ""}`;
 const closeRanges = (ranges: OpenRange[], end: number): Range[] =>
     ranges.map(r => ({ start: r.start, end: r.end ?? end })).filter(r => r.end > r.start);
 
@@ -361,7 +362,7 @@ export async function saveState(state: BufferState, { config, folder, participan
         .filter(r => r.end > r.start);
     const gaps = pieces.slice(1).map((piece, i) => ({ t: place(piece.start), durationMs: Math.round(piece.start - pieces[i].end) }));
 
-    const userIds = new Set(metaEvents.map(e => e.userId));
+    const userIds = new Set(metaEvents.filter(e => e.type !== "moment").map(e => e.userId));
     if (mic) userIds.add(config.selfId);
     const partParticipants = [...userIds].map(id => participants.get(id) ?? { id, name: "Unknown user", username: id, avatar: null });
     const partGaps = gaps.filter(g => g.durationMs >= 1000 && g.t > 0 && g.t < durationMs);

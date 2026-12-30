@@ -16,6 +16,7 @@ const READ_FRAMES = SAMPLE_RATE * 10;
 const WARM_UP_PACKETS = 2;
 const DECODERS = 6;
 const QUEUE_LIMIT = 200;
+const MAX_WAITING_BLOCKS = 1;
 // Encoder delay when the encoder does not report its own
 const DEFAULT_PRE_SKIP = 312;
 
@@ -48,6 +49,7 @@ export async function encodeOpus(read: ReadPcm, frames: number, bitrate: number,
             const block = new Int16Array(Math.min(READ_FRAMES, total - offset));
             if (offset < frames) block.set(await read(offset, Math.min(block.length, frames - offset)));
             encoder.encode(new AudioData({ format: "s16", sampleRate: SAMPLE_RATE, numberOfFrames: block.length, numberOfChannels: 1, timestamp: offset / SAMPLE_RATE * 1_000_000, data: block }));
+            while (encoder.encodeQueueSize > MAX_WAITING_BLOCKS && !failure) await new Promise(r => setTimeout(r, 5));
             await rest();
         }
         if (failure) throw failure;

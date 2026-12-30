@@ -17,12 +17,13 @@ import { openActivity } from "./activities";
 import { ChatView } from "./chatView";
 import { createEngine, Engine, LoadedReplay } from "./engine";
 import { openExportModal } from "./export";
-import { ChatIcon, DeafenIcon, FolderIcon, JoinIcon, LeaveIcon, MicOffIcon, PauseIcon, PlayIcon, TrashIcon, VideoIcon, VoiceChannelIcon, VolumeIcon, VolumeOffIcon } from "./icons";
+import { ChatIcon, DeafenIcon, FolderIcon, JoinIcon, LeaveIcon, MicOffIcon, PauseIcon, PlayIcon, StarIcon, TrashIcon, VideoIcon, VoiceChannelIcon, VolumeIcon, VolumeOffIcon } from "./icons";
 import { LiveIdentity, useLiveIdentity } from "./identity";
 import { Native } from "./ipc";
+import { evenVolumes, measureVoices } from "./levels";
 import { decodeOpus } from "./opus";
 import { DEFAULT_SOUND_MS, downloadSound, emojiUrl, playSound, soundDuration } from "./soundboard";
-import { ACTIVITY_KEY, activityRows, ActivityRow, audibleSources, buildChat, buildLanes, ChatMessage, formatDate, formatTime, intersect, isInside, isListenerOnly, Lane, MEDIA_KEY, mediaSegments, mergeSegments, othersVolumeAt, padSegments, pickTickStep, plainText, screenKey, Segment, SOUNDBOARD_KEY, SoundboardPlay, soundboardSegments, SPEECH_PAD_AFTER_MS, SPEECH_PAD_BEFORE_MS, subtract } from "./timeline";
+import { ACTIVITY_KEY, activityRows, ActivityRow, audibleSources, buildChat, buildLanes, ChatMessage, formatDate, formatTime, intersect, isInside, isListenerOnly, Lane, markedMoments, MEDIA_KEY, mediaSegments, mergeSegments, MOMENT_LEAD_MS, othersVolumeAt, padSegments, pickTickStep, plainText, screenKey, Segment, SOUNDBOARD_KEY, SoundboardPlay, soundboardSegments, SPEECH_PAD_AFTER_MS, SPEECH_PAD_BEFORE_MS, subtract } from "./timeline";
 import type { ReplayMeta, ReplaySummary, Room } from "./types";
 
 const cl = classNameFactory("vc-vr-");
@@ -36,6 +37,13 @@ const PHRASE_GAP_MS = 1200;
 const MIN_SOLO_SEGMENT_MS = 600;
 // Volumes and solo while Discord is minimized
 const HIDDEN_TICK_MS = 100;
+const SPEEDS = [1, 1.5, 2];
+// Shorter silences are part of a conversation
+const MIN_SILENCE_MS = 1500;
+
+// Kept across replays until Discord restarts
+let lastSpeed = 1;
+let lastSkipsSilence = false;
 
 // Screen share audio is never the person's own voice, so it counts as someone else in a solo, even their own
 function othersSpeaking(lane: Lane, lanes: Lane[], soundboard: Segment[] = []) {
@@ -56,7 +64,7 @@ function computeSoloSegments(lane: Lane, lanes: Lane[], hasYou: boolean, include
 // Room changes and time spent out of voice, drawn as vertical lines across the timeline
 interface Marker {
     t: number;
-    kind: "room" | "gap";
+    kind: "room" | "gap" | "moment";
     label: string;
     title: string;
 }
@@ -507,6 +515,7 @@ function Player({ data, onDeleted, onShowPerson }: { data: LoadedReplay; onDelet
         () => meta.rooms?.length ? meta.rooms : [{ t: 0, channelId: "", guildName: meta.guildName, channelName: meta.channelName }],
         [meta]
     );
+    const moments = useMemo(() => markedMoments(meta), [meta]);
     const markers = useMemo<Marker[]>(() => {
         const list: Marker[] = [
             ...rooms.slice(1).map(r => ({
@@ -525,8 +534,9 @@ function Player({ data, onDeleted, onShowPerson }: { data: LoadedReplay; onDelet
 
         // Labels of markers that sit almost on top of the next one would overlap, so only the last of them keeps its label
         const minGap = meta.durationMs * 0.06;
-        return list.map((m, i) => list[i + 1] && list[i + 1].t - m.t < minGap ? { ...m, label: "" } : m);
-    }, [meta, rooms]);
+        const labeled = list.map((m, i) => list[i + 1] && list[i + 1].t - m.t < minGap ? { ...m, label: "" } : m);
+        return [...labeled, ...moments.map(t => ({ t, kind: "moment" as const, label: "", title: `You marked this moment at ${formatTime(t)}` }))];
+    }, [meta, rooms, moments]);
     const [soundDurations, setSoundDurations] = useState<Record<string, number>>({});
     useEffect(() => {
         let cancelled = false;
@@ -555,8 +565,50 @@ function Player({ data, onDeleted, onShowPerson }: { data: LoadedReplay; onDelet
     const audibleLanes = useMemo(() => audibleSources(lanes, soundboard, media), [lanes, soundboard, media]);
     const selfId = lanes.find(l => l.isSelf)?.participant.id;
 
+    const [speed, setSpeed] = useState(lastSpeed);
+    const [skipsSilence, setSkipsSilence] = useState(lastSkipsSilence);
+    useEffect(() => {
+        lastSpeed = speed;
+        engine.setSpeed(speed);
+    }, [engine, speed]);
+
+    // Somebody you turned down to 0 is silence too
+    const heardSegments = useMemo(() => {
+        if (!skipsSilence) return [];
+        const isMuted = ({ id }: { id: string; }) => (volumes[id] ?? 100) === 0;
+        const muted = mergeSegments(audibleLanes.filter(s => isMuted(s) && !s.isBackground).flatMap(s => s.speech), 0);
+        const others = subtract(mergeSegments(audibleLanes.filter(s => !isMuted(s)).flatMap(s => s.speech), 0), muted);
+        const self = lanes.find(l => l.isSelf);
+        const mine = self && meta.hasYou && !isMuted(self.participant) ? padSegments(self.speaking, SPEECH_PAD_BEFORE_MS, SPEECH_PAD_AFTER_MS) : [];
+        return mergeSegments([...others, ...mine], MIN_SILENCE_MS);
+    }, [skipsSilence, volumes, audibleLanes, lanes, meta]);
+
+    // Only when asked for, and it can be taken back. People turned down to 0 stay that way
+    const [evened, setEvened] = useState<Record<string, { set: number; original: number; }> | null>(null);
+    // Leaves alone what was changed by hand since
+    const undoEven = () => {
+        setVolumes(v => ({ ...v, ...Object.fromEntries(Object.entries(evened!).filter(([id, { set }]) => v[id] === set).map(([id, { original }]) => [id, original])) }));
+        setEvened(null);
+    };
+    const [isMeasuring, setIsMeasuring] = useState(false);
+    const evenOut = async () => {
+        setIsMeasuring(true);
+        const levels = await measureVoices(data, lanes.filter(l => volumes[l.participant.id] !== 0), extraSounds);
+        setIsMeasuring(false);
+        // The sliders could be moved while it listened
+        const current = live.current.volumes;
+        const even = Object.fromEntries(Object.entries(evenVolumes(levels)).filter(([id]) => (current[id] ?? 100) === (volumes[id] ?? 100)));
+        if (!Object.keys(even).length) return showToast({ text: "That needs at least two people who also talk while nobody else does", variant: "critical" });
+        setEvened(before => ({ ...before, ...Object.fromEntries(Object.entries(even).map(([id, set]) => {
+            const last = before?.[id];
+            const now = volumes[id] ?? 100;
+            return [id, { set, original: last && last.set === now ? last.original : now }];
+        })) }));
+        setVolumes(v => ({ ...v, ...even }));
+    };
+
     const live = useRef({ soloSegments, soloSelf: false, solo, volumes, otherSounds });
-    live.current = { soloSegments, soloSelf: !!soloLane?.isSelf && meta.hasYou, solo, volumes, otherSounds };
+    live.current = { soloSegments: soloLane ? soloSegments : heardSegments, soloSelf: !!soloLane?.isSelf && meta.hasYou, solo, volumes, otherSounds };
 
     useEffect(() => () => engine.dispose(), [engine]);
 
@@ -574,7 +626,7 @@ function Player({ data, onDeleted, onShowPerson }: { data: LoadedReplay; onDelet
 
             if (engine.playing) {
                 const segments = state.soloSegments;
-                // Solo mode skips straight to the next moment the chosen person talks alone. Segments already include the pre-roll
+                // Solo mode skips straight to the next moment the chosen person talks alone, and skipping silence to the next sound. Segments already include the pre-roll
                 if (segments.length && !segments.some(s => tMs >= s.start - 30 && tMs < s.end)) {
                     const next = segments.find(s => s.start > tMs);
                     engine.seek(next ? next.start / 1000 : engine.duration);
@@ -688,7 +740,7 @@ function Player({ data, onDeleted, onShowPerson }: { data: LoadedReplay; onDelet
                 </div>
                 <div className={cl("player-actions")}>
                     <Button size="small" onClick={() => { engine.pause(); setPlaying(false); openExportModal({ meta, mix: data.mix, you: data.you, lanes, volumes, otherSounds, soundDurations }); }}>
-                        <VideoIcon size={16} /> Export Video
+                        <VideoIcon size={16} /> Export
                     </Button>
                     <Button size="small" variant="secondary" onClick={() => Native.showReplay(meta.id)}>
                         <FolderIcon size={16} /> Show File
@@ -711,6 +763,13 @@ function Player({ data, onDeleted, onShowPerson }: { data: LoadedReplay; onDelet
                     {playing ? <PauseIcon size={20} /> : <PlayIcon size={20} />}
                 </button>
                 <span className={cl("time")}>{formatTime(ms)} <span className={cl("time-total")}>/ {formatTime(durationMs)}</span></span>
+                <div className={cl("speeds")} role="radiogroup" aria-label="Playback speed">
+                    {SPEEDS.map(value => (
+                        <button key={value} type="button" role="radio" aria-checked={value === speed} className={cl("speed", value === speed && "speed-on")} onClick={() => setSpeed(value)}>
+                            {value}x
+                        </button>
+                    ))}
+                </div>
                 <SeekBar engine={engine} ms={ms} durationMs={durationMs} />
                 <div className={cl("tracks")}>
                     <span className={cl("tracks-label")}>Other sounds</span>
@@ -776,7 +835,24 @@ function Player({ data, onDeleted, onShowPerson }: { data: LoadedReplay; onDelet
                         Include talked-over parts
                     </label>
                 )}
+                {!soloLane && (
+                    <label className={cl("track-toggle")} title="Jumps over the parts where nobody talks and nothing plays">
+                        <input type="checkbox" checked={skipsSilence} onChange={e => setSkipsSilence(lastSkipsSilence = e.target.checked)} />
+                        Skip silence
+                    </label>
+                )}
             </div>
+
+            {moments.length > 0 && (
+                <div className={cl("moments")}>
+                    <span>Your moments</span>
+                    {moments.map(t => (
+                        <button key={t} type="button" className={cl("moment")} title="Go to 10 seconds before it" onClick={() => engine.seek(Math.max(0, t - MOMENT_LEAD_MS) / 1000)}>
+                            <StarIcon size={12} /> {formatTime(t)}
+                        </button>
+                    ))}
+                </div>
+            )}
 
             {chat.length > 0 && (
                 <div className={cl("tabs")} role="tablist" aria-label="Replay view">
@@ -794,7 +870,16 @@ function Player({ data, onDeleted, onShowPerson }: { data: LoadedReplay; onDelet
             ) : lanes.length ? (
                 <div className={cl("timeline")}>
                     <div className={cl("axis")}>
-                        <div className={cl("axis-spacer")} />
+                        <div className={cl("axis-spacer")}>
+                            <button type="button" className={cl("even")} disabled={isMeasuring} title="Raises quiet people and lowers loud ones. You can still change everyone yourself" onClick={evenOut}>
+                                {isMeasuring ? "Listening…" : "Even out volumes"}
+                            </button>
+                            {evened && (
+                                <button type="button" className={cl("even")} title="Back to the volumes from before" onClick={undoEven}>
+                                    Undo
+                                </button>
+                            )}
+                        </div>
                         <div className={cl("axis-track")}>
                             {markers.filter(m => m.label).map(m => (
                                 <span key={`${m.kind}${m.t}`} className={cl("axis-marker", `axis-marker-${m.kind}`)} style={{ left: percent(m.t, durationMs) }} title={m.title}>
@@ -906,6 +991,7 @@ function ReplayList({ replays, selected, onSelect }: { replays: ReplaySummary[] 
                             {replay.recovered && <span className={cl("badge")}>Recovered</span>}
                             {replay.auto && !replay.recovered && <span className={cl("badge", "badge-auto")} title="Saved automatically. Deleted after the time set in the settings">Auto</span>}
                             {replay.title}
+                            {replay.moments > 0 && <span className={cl("list-moments")} title={`${replay.moments} marked ${replay.moments === 1 ? "moment" : "moments"}`}><StarIcon size={11} /> {replay.moments}</span>}
                         </span>
                         <span className={cl("list-guild")}>{replay.guildName || "Direct call"}</span>
                         <span className={cl("list-meta")}>{clock.format(replay.startedAt)} – {clock.format(replay.createdAt)} · {formatTime(replay.durationMs)}</span>

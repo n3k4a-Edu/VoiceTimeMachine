@@ -20,7 +20,7 @@ import { refreshActivities, startActivityWatch, stopActivityWatch } from "./acti
 import { onMessageCreate, onMessageDelete, onMessageUpdate, onReaction, onTyping, RawEmoji, RawMessage } from "./chat";
 import { blobToDataUrl, onSoundboard, onSpeaking, onStreamWatch, onVoiceStateUpdates, setEventChannel, SoundboardEffect, startEvents, stopEvents } from "./events";
 import { startCompressing, stopCompressing } from "./compress";
-import { ClockIcon, FileIcon, FolderIcon, ReplayIcon, SaveIcon, SettingsIcon, TrashIcon } from "./icons";
+import { ClockIcon, FileIcon, FolderIcon, ReplayIcon, SaveIcon, SettingsIcon, StarIcon, TrashIcon } from "./icons";
 import { Native } from "./ipc";
 import { startMediaWatch, stopMediaWatch } from "./media";
 import { isMicOutdated, startMic, stopMic, watchMicDevices } from "./mic";
@@ -112,6 +112,12 @@ const settings = definePluginSettings({
         default: "Ctrl+Alt+Shift+R",
         onChange: applyHotkey
     },
+    momentHotkey: {
+        type: OptionType.STRING,
+        description: "Shortcut that marks this moment, so you find it again in a long recording. Works while Discord is in the background. Leave empty to disable",
+        default: "Ctrl+Alt+Shift+M",
+        onChange: applyHotkey
+    },
     showButton: {
         type: OptionType.BOOLEAN,
         description: "Show the replay button next to mute and deafen. Right click it for more options",
@@ -139,6 +145,7 @@ let voiceChannelId: string | null = null;
 let status: ReplayStatus | null = null;
 let statusTimer: ReturnType<typeof setInterval> | null = null;
 let lastSeenSaveId = -1;
+let lastSeenMomentId = -1;
 let lastAutoError: string | null = null;
 let update: UpdateInfo | null = null;
 let updateCheckedAt = 0;
@@ -206,8 +213,10 @@ function pushConfig() {
 }
 
 async function applyHotkey() {
-    const error = await Native.setHotkey(settings.store.hotkey);
-    if (error) showToast({ text: `Voice Time Machine: ${error}`, variant: "critical" });
+    // Both let go first, as one may want the keys the other had
+    await Native.setMomentHotkey("");
+    const errors = [await Native.setHotkey(settings.store.hotkey), await Native.setMomentHotkey(settings.store.momentHotkey)].filter(Boolean);
+    if (errors.length) showToast({ text: `Voice Time Machine: ${errors.join(" ")}`, variant: "critical" });
 }
 
 let syncQueue = Promise.resolve();
@@ -280,6 +289,13 @@ async function refreshStatus() {
     } else if (lastSeenSaveId === -1) {
         lastSeenSaveId = 0;
     }
+
+    const momentId = status.lastMoment?.id ?? 0;
+    if (lastSeenMomentId !== -1 && momentId > lastSeenMomentId) {
+        if (!status.lastMoment!.ok) showToast({ text: "Nothing is being recorded, so there is no moment to mark", variant: "critical" });
+        else showToast({ text: status.autoSave.minutes ? "Moment marked" : "Moment marked. Save the replay to keep it", variant: "success" });
+    }
+    lastSeenMomentId = momentId;
 
     // Automatic saves are silent, only a failure is worth interrupting for
     const autoError = status.autoSave.lastError;
@@ -467,6 +483,16 @@ function ReplayMenu() {
                         />
                     ))}
                 </Menu.MenuItem>
+                <Menu.MenuItem
+                    id="vc-vr-mark"
+                    label="Mark This Moment"
+                    leadingAccessory={{ type: "icon", icon: StarIcon }}
+                    disabled={!status?.capturing}
+                    action={async () => {
+                        await Native.markMoment();
+                        refreshStatus();
+                    }}
+                />
                 <Menu.MenuItem id="vc-vr-viewer" label="Open Replay Viewer" leadingAccessory={{ type: "icon", icon: ReplayIcon }} action={() => openReplayViewer()} />
             </Menu.MenuGroup>
             <Menu.MenuGroup>
@@ -619,6 +645,7 @@ const plugin = definePlugin({
         Native.shutdown();
         status = null;
         lastSeenSaveId = -1;
+        lastSeenMomentId = -1;
     },
 
     ReplayButton: ErrorBoundary.wrap(ReplayButton, { noop: true })

@@ -11,7 +11,7 @@ import { mkdir, readdir, readFile, rm, unlink } from "fs/promises";
 import { uptime } from "os";
 import { join } from "path";
 
-import { BufferState, Chunk, chunkEnd, createBufferState, lastRecordedEnd, OpenRange, recordedMsBetween, roomsLabel, writeAtomic } from "./buffer";
+import { BufferState, Chunk, chunkEnd, createBufferState, eventKey, lastRecordedEnd, OpenRange, recordedMsBetween, roomsLabel, writeAtomic } from "./buffer";
 import type { Participant, RecoveryInfo, ReplayConfig, ReplayEvent, Room } from "./types";
 
 const SPOOL_DIR = join(DATA_DIR, "voiceTimeMachine", "spool");
@@ -188,7 +188,7 @@ export async function loadRecovery(dir: string) {
     state.recorded = rangesUpTo(meta.recorded, meta.savedAt);
     state.viewerPlayback = rangesUpTo(meta.viewerPlayback, meta.savedAt);
     state.rooms = meta.rooms;
-    for (const event of meta.baseline) state.baseline.set(`${event.type}:${event.userId}`, event);
+    for (const event of meta.baseline) state.baseline.set(eventKey(event), event);
 
     const files = (await readdir(dir)).filter(f => f.startsWith("segment-") && f.endsWith(".bin")).sort();
     for (const file of files) {

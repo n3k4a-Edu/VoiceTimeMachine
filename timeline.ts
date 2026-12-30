@@ -196,6 +196,11 @@ export function subtract(segments: Segment[], remove: Segment[]) {
     return result;
 }
 
+// Pressing the shortcut comes after what was worth marking
+export const MOMENT_LEAD_MS = 10_000;
+
+export const markedMoments = (meta: ReplayMeta) => meta.events.filter(e => e.type === "moment").map(e => e.t).sort((a, b) => a - b);
+
 export function buildLanes(meta: ReplayMeta): Lane[] {
     const lanes = new Map<string, Lane>();
     const open = new Map<string, Partial<Record<SegmentKey, number>>>();
@@ -230,6 +235,7 @@ export function buildLanes(meta: ReplayMeta): Lane[] {
     };
 
     for (const event of [...meta.events].sort((a, b) => a.t - b.t)) {
+        if (event.type === "moment") continue;
         const lane = getLane(event.userId);
         if (event.type === "speaking") {
             toggle(lane, "speaking", event.on, event.t);

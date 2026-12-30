@@ -5,6 +5,7 @@
  */
 
 import { setPlayback } from "./playback";
+import { createStretcher, PIECE_FRAMES } from "./stretch";
 import type { ReplayMeta } from "./types";
 
 const SAMPLE_RATE = 48000;
@@ -33,6 +34,8 @@ export interface Engine {
     pause(): void;
     seek(seconds: number): void;
     setGains(others: number, you: number): void;
+    // Voices keep their pitch
+    setSpeed(speed: number): void;
     dispose(): void;
 }
 
@@ -47,10 +50,10 @@ export function createEngine({ meta, mix, you }: LoadedReplay): Engine {
     othersGain.connect(context.destination);
     youGain.connect(context.destination);
 
-    const createBlock = (start: number, frames: number, sampleAt: (i: number) => number) => {
+    const createBlock = (frames: number, valueAt: (i: number) => number) => {
         const buffer = context.createBuffer(1, frames, SAMPLE_RATE);
         const data = buffer.getChannelData(0);
-        for (let i = 0; i < frames; i++) data[i] = sampleAt(start + i) / 32768;
+        for (let i = 0; i < frames; i++) data[i] = valueAt(i) / 32768;
         return buffer;
     };
     const othersAt = you ? (i: number) => mix[i] - Math.round((you[i] ?? 0) * meta.micGain) : (i: number) => mix[i];
@@ -67,6 +70,7 @@ export function createEngine({ meta, mix, you }: LoadedReplay): Engine {
     let startedAt = 0;
     let offset = 0;
     let playing = false;
+    let speed = 1;
 
     // Short fades avoid clicks when solo playback jumps between turns
     const stopRun = () => {
@@ -90,7 +94,7 @@ export function createEngine({ meta, mix, you }: LoadedReplay): Engine {
         }
     };
 
-    const now = () => playing ? Math.min(offset + Math.max(0, context.currentTime - startedAt), duration) : offset;
+    const now = () => playing ? Math.min(offset + Math.max(0, context.currentTime - startedAt) * speed, duration) : offset;
 
     const pause = () => {
         offset = now();
@@ -120,15 +124,24 @@ export function createEngine({ meta, mix, you }: LoadedReplay): Engine {
             return { fade, sampleAt };
         });
         const first = Math.floor(from * SAMPLE_RATE);
-        let next = first;
+        const total = Math.ceil((mix.length - first) / speed);
+        const nextPiece = speed === 1 ? null : createStretcher(mix, first, speed);
+        // Counts what is played, which is less than what is in the recording when it plays faster
+        let next = 0;
         const fill = () => {
-            const wanted = first + (context.currentTime - startedAt + BLOCKS_AHEAD * BLOCK_S) * SAMPLE_RATE;
-            while (next < mix.length && next < wanted) {
-                const frames = Math.min(BLOCK_S * SAMPLE_RATE, mix.length - next);
-                const isLast = next + frames === mix.length;
+            const wanted = (context.currentTime - startedAt + BLOCKS_AHEAD * BLOCK_S) * SAMPLE_RATE;
+            while (next < total && next < wanted) {
+                const frames = Math.min(BLOCK_S * SAMPLE_RATE, total - next);
+                const isLast = next + frames === total;
+                const start = first + next;
+                const pieces = nextPiece && Array.from({ length: Math.ceil(frames / PIECE_FRAMES) }, nextPiece);
                 for (const { fade, sampleAt } of tracks) {
                     const source = context.createBufferSource();
-                    source.buffer = createBlock(next, frames, sampleAt);
+                    source.buffer = createBlock(frames, pieces ? i => {
+                        const { from, to } = pieces[Math.floor(i / PIECE_FRAMES)];
+                        const at = i % PIECE_FRAMES;
+                        return ((sampleAt(from + at) || 0) * (PIECE_FRAMES - at) + (sampleAt(to + at) || 0) * at) / PIECE_FRAMES;
+                    } : i => sampleAt(start + i));
                     source.connect(fade);
                     current.sources.add(source);
                     source.onended = () => {
@@ -137,7 +150,7 @@ export function createEngine({ meta, mix, you }: LoadedReplay): Engine {
                         // Not left to the drawing below, which stops while Discord is minimized
                         if (isLast && run === current) finish();
                     };
-                    source.start(startedAt + (next - first) / SAMPLE_RATE);
+                    source.start(startedAt + next / SAMPLE_RATE);
                 }
                 next += frames;
             }
@@ -162,6 +175,12 @@ export function createEngine({ meta, mix, you }: LoadedReplay): Engine {
             if (playing && target >= duration - END_S) finish();
             else if (playing) play(target);
             else offset = target;
+        },
+        setSpeed(value) {
+            if (value === speed) return;
+            const position = now();
+            speed = value;
+            if (playing) play(position);
         },
         setGains(othersValue, youValue) {
             // Called every frame, so only schedule a ramp when the target actually changes

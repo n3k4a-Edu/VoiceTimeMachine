@@ -12,7 +12,7 @@ import { existsSync, mkdirSync, writeFileSync } from "fs";
 import { mkdir, open, readdir, readFile, rename, rm, rmdir, writeFile } from "fs/promises";
 import { basename, dirname, join } from "path";
 
-import { audioFile, bufferedMs, Chunk, createBufferState, DATA_FOLDER, dayFolder, lastRecordedEnd, readMeta, recordedMsBetween, replayFrames, ReplayPaths, replayPaths, saveState, trimState, WAV_HEADER_SIZE } from "./buffer";
+import { audioFile, bufferedMs, Chunk, createBufferState, DATA_FOLDER, dayFolder, eventKey, lastRecordedEnd, readMeta, recordedMsBetween, replayFrames, ReplayPaths, replayPaths, saveState, trimState, WAV_HEADER_SIZE } from "./buffer";
 import { clearSpool, deleteRecovery, findRecovery, flushSpool, loadRecovery, spoolChunk, spoolEvents } from "./spool";
 import { target } from "./target";
 import type { AudioTrack, CompressJob, Participant, RecoveryInfo, ReplayConfig, ReplayEvent, ReplayStatus, ReplaySummary, Room, SaveResult } from "./types";
@@ -73,7 +73,8 @@ const participants = new Map<string, Participant>();
 let recovery: { dir: string; info: RecoveryInfo; } | null = null;
 let lastSave: SaveResult | null = null;
 let saveCounter = 0;
-let hotkey = "";
+let lastMoment: ReplayStatus["lastMoment"] = null;
+const shortcuts = { save: "", moment: "" };
 let hotkeyError: string | null = null;
 
 let config: ReplayConfig = {
@@ -264,11 +265,11 @@ async function replayIds(folder: string) {
     return ids.flat();
 }
 
-async function removeReplayFiles(folder: string, id: string) {
+async function removeReplayFiles(folder: string, id: string, withExports: boolean) {
     const paths = replayPaths(folder, id);
     await rm(paths.wav, { force: true });
     await rm(paths.ogg.mix, { force: true });
-    for (const video of await videosOf(paths)) await rm(video, { force: true });
+    if (withExports) for (const file of await exportsOf(paths)) await rm(file, { force: true });
     await rm(paths.data, { recursive: true, force: true });
     // An emptied day folder goes too
     const day = id.includes("/") ? id.split("/")[0] : null;
@@ -288,7 +289,8 @@ export async function cleanupAutoSaves(_?: IpcMainInvokeEvent) {
         try {
             const meta = await readMeta(replayPaths(folder, id));
             if (!meta.auto || meta.createdAt >= cutoff || id === autoFile?.id) continue;
-            await removeReplayFiles(folder, id);
+            // What was exported from it was saved by hand
+            await removeReplayFiles(folder, id, false);
         } catch { }
     }
 }
@@ -303,7 +305,7 @@ function wakeUp(sleptAt: number, now: number) {
 
 // What was still on when the last recording ended. Without this, people from then would be in the next one
 function endOldStates(t: number) {
-    const states = new Map([...live.baseline.values(), ...live.events].map(event => [`${event.type}:${event.userId}`, event]));
+    const states = new Map([...live.baseline.values(), ...live.events].map(event => [eventKey(event), event]));
     const ended = [...states.values()].flatMap<ReplayEvent>(event => {
         if (event.type === "voice") return event.inChannel ? [{ ...event, t, inChannel: false }] : [];
         return "on" in event && event.on ? [{ ...event, t, on: false } as ReplayEvent] : [];
@@ -447,6 +449,21 @@ async function saveFromHotkey() {
     notification.show();
 }
 
+export function markMoment(_: IpcMainInvokeEvent) {
+    lastMoment = { id: (lastMoment?.id ?? 0) + 1, ok: capturing };
+    pushEvents(_, [{ t: Date.now(), type: "moment", userId: config.selfId }]);
+}
+
+function markFromHotkey() {
+    markMoment(null!);
+    if (BrowserWindow.getFocusedWindow() || !Notification.isSupported()) return;
+    new Notification({
+        title: lastMoment!.ok ? "Moment marked" : "Nothing is being recorded",
+        body: !lastMoment!.ok ? "Join a voice channel first" : config.autoSaveMinutes ? "You find it in the replay viewer" : "Save the replay to keep it",
+        silent: true
+    }).show();
+}
+
 export async function checkRecovery(_: IpcMainInvokeEvent) {
     recovery = await findRecovery();
     return recovery?.info ?? null;
@@ -517,7 +534,8 @@ export async function listReplays(_: IpcMainInvokeEvent): Promise<ReplaySummary[
                 participantCount: meta.participants.length,
                 people: meta.participants.map(({ id, name, username }) => ({ id, name, username })),
                 recovered: !!meta.recovered,
-                auto: !!meta.auto
+                auto: !!meta.auto,
+                moments: meta.events.filter(e => e.type === "moment").length
             };
         } catch {
             return null;
@@ -636,28 +654,32 @@ export async function storeCompressed(_: IpcMainInvokeEvent, { id, createdAt, fr
     }
 }
 
-// Exported videos sit next to the replay with the same name. A part of it says which: "<replay> [1-00 to 2-30].webm"
-const CLIP = /^[\d-]+ to [\d-]+$/;
-let lastVideo: string | null = null;
+// Exported files sit next to the replay with the same name. A part of it says which: "<replay> [1-00 to 2-30].webm".
+// Sound always has something in the brackets, as "<replay>.ogg" is the recording itself once it is compressed
+const CLIP = /^[\d.-]+ to [\d.-]+$/;
+const EXPORT_NAME = /^( \[(sound|[\d.-]+ to [\d.-]+)\])?( \[\d+\])?\.webm$|^ \[(sound|[\d.-]+ to [\d.-]+)\]( \[\d+\])?\.ogg$/;
+let lastExport: string | null = null;
 
-export async function saveVideo(_: IpcMainInvokeEvent, id: string, clip: string, data: Uint8Array) {
+export async function saveExport(_: IpcMainInvokeEvent, id: string, clip: string, isSound: boolean, data: Uint8Array) {
     if (clip && !CLIP.test(clip)) throw new Error("Invalid clip name");
-    const base = replayPaths(replayFolder(), id).wav.replace(/\.wav$/, clip && ` [${clip}]`);
-    let path = `${base}.webm`;
-    for (let n = 2; existsSync(path); n++) path = `${base} [${n}].webm`;
+    const label = clip || (isSound ? "sound" : "");
+    const extension = isSound ? "ogg" : "webm";
+    const base = replayPaths(replayFolder(), id).wav.replace(/\.wav$/, label && ` [${label}]`);
+    let path = `${base}.${extension}`;
+    for (let n = 2; existsSync(path); n++) path = `${base} [${n}].${extension}`;
     await writeFile(path, data, { flag: "wx" });
-    return lastVideo = path;
+    return lastExport = path;
 }
 
-export function showVideo(_: IpcMainInvokeEvent) {
-    if (lastVideo && existsSync(lastVideo)) shell.showItemInFolder(lastVideo);
+export function showExport(_: IpcMainInvokeEvent) {
+    if (lastExport && existsSync(lastExport)) shell.showItemInFolder(lastExport);
 }
 
-async function videosOf({ wav }: ReplayPaths) {
+async function exportsOf({ wav }: ReplayPaths) {
     const folder = dirname(wav);
     const name = basename(wav, ".wav");
     const names = await readdir(folder).catch(() => [] as string[]);
-    return names.filter(file => file === `${name}.webm` || file.startsWith(`${name} [`) && file.endsWith("].webm")).map(file => join(folder, file));
+    return names.filter(file => file.startsWith(name) && EXPORT_NAME.test(file.slice(name.length))).map(file => join(folder, file));
 }
 
 export async function saveSound(_: IpcMainInvokeEvent, fileName: string, data: Uint8Array) {
@@ -674,7 +696,7 @@ export async function saveSound(_: IpcMainInvokeEvent, fileName: string, data: U
 
 export async function deleteReplay(_: IpcMainInvokeEvent, id: string) {
     if (id === autoFile?.id) autoFile = null;
-    await removeReplayFiles(replayFolder(), id);
+    await removeReplayFiles(replayFolder(), id, true);
 }
 
 export function showReplay(_: IpcMainInvokeEvent, id: string) {
@@ -682,25 +704,38 @@ export function showReplay(_: IpcMainInvokeEvent, id: string) {
     if (file) shell.showItemInFolder(file);
 }
 
-export function setHotkey(_: IpcMainInvokeEvent, accelerator: string) {
-    if (hotkey) globalShortcut.unregister(hotkey);
-    hotkey = "";
-    hotkeyError = null;
+const MODIFIER = /^(ctrl|control|cmdorctrl|commandorcontrol|cmd|command|alt|option|altgr|shift|super|meta)$/i;
+
+// Electron leaves out what it does not know, so "Strg+Q" would take the letter Q away from every app
+function isUsable(accelerator: string) {
+    const modifiers = accelerator.split("+").map(part => part.trim());
+    const key = modifiers.pop()!;
+    return modifiers.every(m => MODIFIER.test(m)) && (key.length > 1 || key !== "" && modifiers.some(m => !/^shift$/i.test(m)));
+}
+
+function useShortcut(kind: keyof typeof shortcuts, accelerator: string, action: () => void) {
+    if (shortcuts[kind]) globalShortcut.unregister(shortcuts[kind]);
+    shortcuts[kind] = "";
 
     accelerator = accelerator.trim();
     if (!accelerator) return null;
+    if (!isUsable(accelerator)) return `"${accelerator}" is not a valid shortcut.`;
 
     try {
-        if (!globalShortcut.register(accelerator, saveFromHotkey)) {
-            hotkeyError = `"${accelerator}" is already used by another app.`;
-        } else {
-            hotkey = accelerator;
-        }
+        if (!globalShortcut.register(accelerator, action)) return `"${accelerator}" is already used by another app.`;
     } catch {
-        hotkeyError = `"${accelerator}" is not a valid shortcut.`;
+        return `"${accelerator}" is not a valid shortcut.`;
     }
+    shortcuts[kind] = accelerator;
+    return null;
+}
 
-    return hotkeyError;
+export function setHotkey(_: IpcMainInvokeEvent, accelerator: string) {
+    return hotkeyError = useShortcut("save", accelerator, saveFromHotkey);
+}
+
+export function setMomentHotkey(_: IpcMainInvokeEvent, accelerator: string) {
+    return useShortcut("moment", accelerator, markFromHotkey);
 }
 
 export function getStatus(_: IpcMainInvokeEvent): ReplayStatus {
@@ -711,6 +746,7 @@ export function getStatus(_: IpcMainInvokeEvent): ReplayStatus {
         bufferedSeconds: end ? bufferedMs(live, end, config.maxSeconds * 1000) / 1000 : 0,
         maxSeconds: config.maxSeconds,
         lastSave,
+        lastMoment,
         hotkeyError,
         recovery: recovery?.info ?? null,
         autoSave: { minutes: config.autoSaveMinutes, lastAt: lastAutoSaveAt, lastError: lastAutoSaveError }
@@ -747,6 +783,7 @@ export async function openFolder(_: IpcMainInvokeEvent) {
 // Only runs when the plugin is turned off, so nothing needs to be recovered afterwards
 export async function shutdown(_: IpcMainInvokeEvent) {
     setHotkey(_, "");
+    setMomentHotkey(_, "");
     await stop(_);
     Object.assign(live, createBufferState());
     autoSavedUntil = autoSavingUntil = 0;

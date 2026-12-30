@@ -107,7 +107,7 @@ function SendPicker({ modalProps, file, voiceChannelIds }: { modalProps: any; fi
     return (
         <ModalRoot {...modalProps} size={ModalSize.SMALL} className={cl("send")}>
             <ModalHeader className={cl("header")}>
-                <h1 className={cl("title")}>Send Video</h1>
+                <h1 className={cl("title")}>Send File</h1>
                 <ModalCloseButton onClick={modalProps.onClose} />
             </ModalHeader>
             <ModalContent className={cl("send-content")}>
@@ -125,7 +125,7 @@ function SendPicker({ modalProps, file, voiceChannelIds }: { modalProps: any; fi
                     {list.map(target => <TargetRow key={target.channel.id} target={target} onPick={pick} />)}
                     {!list.length && <div className={cl("suggestion-empty")}>No channel you can send files to matches</div>}
                 </div>
-                <div className={cl("send-hint")}>Discord opens the chat with the video attached, so you can add a message and send it yourself.</div>
+                <div className={cl("send-hint")}>Discord opens the chat with the file attached, so you can add a message and send it yourself.</div>
             </ModalContent>
         </ModalRoot>
     );
