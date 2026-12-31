@@ -40,6 +40,8 @@ VoiceTimeMachine keeps the last minutes of your voice channel while you talk. Wh
 
 - **Saves what already happened.** Keeps the last 30 seconds to 30 minutes. Save at any time, even if the call is shorter than that.
 - **One button, or a shortcut.** The button sits next to mute and deafen. `Ctrl+Alt+Shift+R` works from inside a game, and you can change it.
+- **Stop at any time.** `Ctrl+Alt+Shift+S` or the menu stops the recording and starts it again. Or let it record only when you start it.
+- **Leave people out.** Right click somebody and choose **Don't Record Their Voice**.
 - **All day, on its own.** One file per hour in a folder per day. Files grow every 5 minutes, so little is lost. Old automatic files are deleted after 7 days, or whenever you choose. What you save yourself is never deleted.
 - **Small files.** Once an hour is complete, its file becomes about 10 times smaller on its own.
 - **Your own voice too.** Only while Discord is really sending it, so mute and push to talk are respected.
@@ -129,6 +131,7 @@ Vencord does not run in Phoenix, Discord's new native app. [N3kCord](https://git
 It keeps the sound, the chat, the soundboard, and who joined, left or muted. The files are the same, so you can also open them in Discord Classic and export a video there. Some things are not possible:
 
 - Phoenix does not say who speaks, so there is no solo and no speaking on the timeline.
+- For the same reason, people cannot be left out there. Stopping at any time is not there yet either.
 - Your own voice is off until you turn it on. Then you are recorded whenever you are not muted, also while push to talk is not pressed.
 
 <img src="docs/images/phoenix.png" alt="A replay from Discord Phoenix, open in the browser: who was in the call and when, and the chat" width="860">
@@ -146,9 +149,11 @@ The plugin is under active development. When a new version is out, it tells you,
 | Do this | To |
 | --- | --- |
 | Click the button | Save a replay |
-| Right click the button | Open the viewer, save a shorter clip, or open the folder |
+| Right click the button | Stop or start recording, open the viewer, save a shorter clip, or open the folder |
 | Press `Ctrl+Alt+Shift+R` | Save from anywhere |
 | Press `Ctrl+Alt+Shift+M` | Mark this moment |
+| Press `Ctrl+Alt+Shift+S` | Stop recording, or start it again |
+| Right click a person | Leave their voice out of recordings |
 | Click a name in the viewer | Open the profile |
 | Click **Solo** | Hear only that person |
 | Click a sound on the timeline | Play it alone |
@@ -159,6 +164,7 @@ Replays are in `Documents\Voice Replays`. Those you save yourself are WAV files.
 
 **Tell people that you record.** In many places, recording a call without consent is illegal. The plugin records what you hear, and it is up to you to use it fairly.
 
+- **Somebody does not want to be recorded?** Right click them and choose **Don't Record Their Voice**. Discord plays all voices as one sound, so whoever talks at the same moment is left out for that moment too. Files that you saved before stay as they are.
 - Everything stays on your computer. Nothing is uploaded unless you send it yourself.
 - Only Discord's sound is recorded, not your other apps.
 - The plugin loads pictures, emojis and sounds from Discord, and asks GitHub for new versions. It contacts nothing else.

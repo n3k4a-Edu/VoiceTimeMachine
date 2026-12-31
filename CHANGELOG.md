@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.5.0
+
+- **Stop and start recording at any time**, from the menu of the replay button or with `Ctrl+Alt+Shift+S`. What was recorded so far can still be saved. The next call goes by the settings again
+- **Record only when you start it.** A new choice under "When it records" in the settings. Recording every call on its own stays the default
+- **Leave people out.** Right click somebody and choose **Don't Record Their Voice**. While they talk, only your own microphone is recorded, as Discord plays all other voices as one sound. Their chat messages, soundboard and screen share are not affected, and neither are files that were saved before
+- Fixed: after a crash, somebody who took part in two activities at once could show only one of them
+
 ## 1.4.1
 
 - **More room for the people in the call.** A replay that went through many rooms could fill the window with its Join buttons and leave almost nothing for the timeline. The rooms are now behind one button, and the volumes of other sounds and the legend open when you need them
