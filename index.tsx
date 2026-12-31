@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
+import type { NavContextMenuPatchCallback } from "@api/ContextMenu";
 import { definePluginSettings } from "@api/Settings";
 import { Button } from "@components/Button";
 import ErrorBoundary from "@components/ErrorBoundary";
@@ -14,24 +15,28 @@ import { relaunch } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 import { findComponentByCodeLazy } from "@webpack";
 import { ChannelStore, ContextMenuApi, GuildStore, IconUtils, Menu, SelectedChannelStore, showToast, useEffect, UserStore, useState } from "@webpack/common";
+import type { User } from "@vencord/discord-types";
 import type { MouseEvent } from "react";
 
 import { refreshActivities, startActivityWatch, stopActivityWatch } from "./activities";
 import { onMessageCreate, onMessageDelete, onMessageUpdate, onReaction, onTyping, RawEmoji, RawMessage } from "./chat";
 import { blobToDataUrl, onSoundboard, onSpeaking, onStreamWatch, onVoiceStateUpdates, setEventChannel, SoundboardEffect, startEvents, stopEvents } from "./events";
 import { startCompressing, stopCompressing } from "./compress";
-import { ClockIcon, FileIcon, FolderIcon, ReplayIcon, SaveIcon, SettingsIcon, StarIcon, TrashIcon } from "./icons";
+import { parseExcluded, setExcluded, useExcluded } from "./excluded";
+import { ClockIcon, FileIcon, FolderIcon, ReplayIcon, SaveIcon, RecordIcon, SettingsIcon, StarIcon, StopIcon, TrashIcon } from "./icons";
 import { Native } from "./ipc";
 import { startMediaWatch, stopMediaWatch } from "./media";
 import { isMicOutdated, startMic, stopMic, watchMicDevices } from "./mic";
 import managedStyle from "./style.css?managed";
-import type { ReplayStatus, SaveResult, UpdateInfo } from "./types";
+import type { RecordingChoice, ReplayStatus, SaveResult, UpdateInfo } from "./types";
 import { openReplayViewer } from "./viewer";
 
 const PanelButton = findComponentByCodeLazy(".GREEN,positionKeyStemOverride:");
 const logger = new Logger("VoiceTimeMachine");
 
 // Discord can stay open for days, so starting is not enough
+// After a reload Discord goes back into the call by itself, and what you chose in it still counts
+const REJOIN_MS = 60_000;
 const UPDATE_CHECK_MS = 3 * 60 * 60_000;
 // The menu looks again when the last check is older than this
 const UPDATE_STALE_MS = 10 * 60_000;
@@ -46,12 +51,13 @@ const settings = definePluginSettings({
     },
     recordMode: {
         type: OptionType.SELECT,
-        description: "When the buffer records",
+        description: "When it records. You can start and stop it at any time with the menu of the replay button or the shortcut",
         options: [
-            { label: "Only while in a voice channel", value: "voice", default: true },
+            { label: "On its own, whenever you are in a voice channel", value: "voice", default: true },
+            { label: "Only when you start it", value: "manual" },
             { label: "Always (also captures Discord sounds outside calls)", value: "always" }
         ],
-        onChange: syncCapture
+        onChange: changeMode
     },
     includeMic: {
         type: OptionType.BOOLEAN,
@@ -118,6 +124,23 @@ const settings = definePluginSettings({
         default: "Ctrl+Alt+Shift+M",
         onChange: applyHotkey
     },
+    recordingHotkey: {
+        type: OptionType.STRING,
+        description: "Shortcut that stops the recording, or starts it again. Works while Discord is in the background. Leave empty to disable",
+        default: "Ctrl+Alt+Shift+S",
+        onChange: applyHotkey
+    },
+    excludedUsers: {
+        type: OptionType.STRING,
+        description: "People whose voice is never recorded",
+        default: "",
+        hidden: true,
+        onChange: pushConfig
+    },
+    excluded: {
+        type: OptionType.COMPONENT,
+        component: () => <ExcludedSetting />
+    },
     showButton: {
         type: OptionType.BOOLEAN,
         description: "Show the replay button next to mute and deafen. Right click it for more options",
@@ -146,6 +169,11 @@ let status: ReplayStatus | null = null;
 let statusTimer: ReturnType<typeof setInterval> | null = null;
 let lastSeenSaveId = -1;
 let lastSeenMomentId = -1;
+let lastSeenRecordingId = -1;
+// When you joined voice. What you started or stopped before that was for another call
+let joinedAt = 0;
+let startedAt = 0;
+let hasJoined = false;
 let lastAutoError: string | null = null;
 let update: UpdateInfo | null = null;
 let updateCheckedAt = 0;
@@ -198,7 +226,7 @@ function getChannelNames() {
 }
 
 function pushConfig() {
-    const { duration, saveFolder, trimSilence, micVolume, autoSave, autoDelete, compress } = settings.store;
+    const { duration, saveFolder, trimSilence, micVolume, autoSave, autoDelete, compress, excludedUsers } = settings.store;
     Native.configure({
         maxSeconds: duration,
         saveFolder,
@@ -207,15 +235,18 @@ function pushConfig() {
         autoSaveMinutes: autoSave,
         autoDeleteDays: autoDelete,
         compress,
+        excludedUsers: parseExcluded(excludedUsers),
+        canRecord: canRecord(),
         selfId: UserStore.getCurrentUser()?.id ?? "",
         ...getChannelNames()
     });
 }
 
 async function applyHotkey() {
-    // Both let go first, as one may want the keys the other had
+    // The others let go first, as one may want the keys the other had
     await Native.setMomentHotkey("");
-    const errors = [await Native.setHotkey(settings.store.hotkey), await Native.setMomentHotkey(settings.store.momentHotkey)].filter(Boolean);
+    await Native.setRecordingHotkey("");
+    const errors = [await Native.setHotkey(settings.store.hotkey), await Native.setMomentHotkey(settings.store.momentHotkey), await Native.setRecordingHotkey(settings.store.recordingHotkey)].filter(Boolean);
     if (errors.length) showToast({ text: `Voice Time Machine: ${errors.join(" ")}`, variant: "critical" });
 }
 
@@ -238,20 +269,65 @@ function syncMic() {
     }).catch(e => logger.error("Failed to change the microphone", e));
 }
 
+// Recording outside a call only happens when the settings say so
+const canRecord = () => voiceChannelId != null || settings.store.recordMode === "always";
+
+function shouldRecord({ isOn, at }: RecordingChoice) {
+    if (!canRecord()) return false;
+    const counts = isOn != null && (settings.store.recordMode === "always" || at >= joinedAt);
+    return counts ? isOn : settings.store.recordMode !== "manual";
+}
+
+async function setRecording(isOn: boolean) {
+    const { id } = await Native.setRecordingChoice(isOn);
+    lastSeenRecordingId = Math.max(lastSeenRecordingId, id);
+    await followChoice(isOn);
+}
+
+async function followChoice(isOn: boolean | null) {
+    await syncCapture();
+    const { capturing } = await Native.getStatus();
+    // A failure to start was already told, and a newer choice tells for itself
+    if (isOn == null || capturing !== isOn) return;
+    showToast({ text: isOn ? "Recording started" : "Recording stopped. What was recorded so far can still be saved", variant: "success" });
+}
+
+// A choice made for the old mode says nothing about the new one
+async function changeMode() {
+    const { id } = await Native.setRecordingChoice(null);
+    lastSeenRecordingId = Math.max(lastSeenRecordingId, id);
+    syncCapture();
+}
+
+function setVoiceChannel(id: string | null) {
+    if (id && !voiceChannelId) {
+        joinedAt = !hasJoined && Date.now() - startedAt < REJOIN_MS ? 0 : Date.now();
+        hasJoined = true;
+    }
+    voiceChannelId = id;
+    // The recording goes on, so who talks in the new room has to be known at once, also while the microphone is still opening
+    if (id && status?.capturing) {
+        pushConfig();
+        setEventChannel(id, false);
+    }
+    syncCapture();
+}
+
 async function syncCaptureNow() {
     if (!running) return;
     pushConfig();
 
-    const shouldRecord = settings.store.recordMode === "always" || voiceChannelId != null;
-    if (!shouldRecord) {
+    const choice = await Native.getRecordingChoice();
+    if (!shouldRecord(choice)) {
         stopMic();
         setEventChannel(null, false);
         await Native.stop();
         return refreshStatus();
     }
 
-    const result = await Native.start();
-    if (!running) return;
+    const result = await Native.start(choice.id);
+    // Something newer was chosen meanwhile, and is followed next
+    if (!running || result.isOutdated) return;
 
     if (!result.ok) {
         logger.error("Capture failed to start:", result.error);
@@ -289,6 +365,11 @@ async function refreshStatus() {
     } else if (lastSeenSaveId === -1) {
         lastSeenSaveId = 0;
     }
+
+    const { id: recordingId, isOn } = status.recording;
+    const isNew = lastSeenRecordingId !== -1 && recordingId > lastSeenRecordingId;
+    lastSeenRecordingId = Math.max(lastSeenRecordingId, recordingId);
+    if (isNew) followChoice(isOn);
 
     const momentId = status.lastMoment?.id ?? 0;
     if (lastSeenMomentId !== -1 && momentId > lastSeenMomentId) {
@@ -402,6 +483,35 @@ function FolderSetting() {
     );
 }
 
+function ExcludedSetting() {
+    const { excludedUsers } = settings.use(["excludedUsers"]);
+    const ids = parseExcluded(excludedUsers);
+
+    return (
+        <div>
+            <Paragraph><b>People who are never recorded.</b> Right click somebody and choose "Don't Record Their Voice". Voices arrive as one sound, so whoever talks at the same moment is left out for that moment too.</Paragraph>
+            <div style={{ display: "flex", flexWrap: "wrap", gap: 8, marginTop: 8 }}>
+                {ids.map(id => {
+                    const user = UserStore.getUser(id);
+                    const name = user?.globalName ?? user?.username ?? id;
+                    return <Button key={id} size="small" variant="secondary" title={`Record ${name} again`} onClick={() => setExcluded(id, name, false)}>{name} ×</Button>;
+                })}
+                {!ids.length && <Paragraph>Nobody</Paragraph>}
+            </div>
+        </div>
+    );
+}
+
+const addToUserMenu: NavContextMenuPatchCallback = (children, { user }: { user?: User; }) => {
+    const isOn = useExcluded(user?.id ?? "");
+    if (!user || user.id === UserStore.getCurrentUser()?.id) return;
+    children.push(
+        <Menu.MenuGroup>
+            <Menu.MenuCheckboxItem id="vc-vr-exclude" label="Don't Record Their Voice" checked={isOn} action={() => setExcluded(user.id, user.globalName ?? user.username, !isOn)} />
+        </Menu.MenuGroup>
+    );
+};
+
 function PanelIcon() {
     const capturing = useStatus()?.capturing ?? false;
 
@@ -431,8 +541,9 @@ function ReplayMenu() {
     const heading = status?.capturing
         ? `Recording · ${formatClock(buffered)} buffered${status.autoSave.minutes ? " · auto-save on" : ""}`
         : buffered
-            ? `Stopped · ${formatClock(buffered)} from the last call`
+            ? `Stopped · ${formatClock(buffered)} from before`
             : "Not recording";
+    const isRecording = !!status?.capturing;
 
     return (
         <Menu.Menu navId="vc-voice-time-machine" onClose={ContextMenuApi.closeContextMenu} aria-label="Voice Time Machine">
@@ -466,6 +577,14 @@ function ReplayMenu() {
                 </Menu.MenuGroup>
             )}
             <Menu.MenuGroup label={heading}>
+                <Menu.MenuItem
+                    id="vc-vr-recording"
+                    label={isRecording ? "Stop Recording" : "Start Recording"}
+                    color={isRecording ? "danger" : "default"}
+                    leadingAccessory={{ type: "icon", icon: isRecording ? StopIcon : RecordIcon }}
+                    disabled={!isRecording && !canRecord()}
+                    action={() => setRecording(!isRecording)}
+                />
                 <Menu.MenuItem
                     id="vc-vr-save"
                     label={buffered ? `Save Replay (${formatClock(buffered)})` : "Save Replay"}
@@ -513,13 +632,16 @@ function ReplayButton(props: { nameplate?: unknown; }) {
     if (!showButton || !current) return null;
 
     const buffered = formatDuration(current.bufferedSeconds);
+    const isStopped = !current.capturing && !current.error && canRecord();
     const tooltipText = current.error && !current.capturing
         ? `Voice Time Machine error: ${current.error}`
         : current.capturing
             ? `Save voice replay (${buffered} buffered). Right click for more`
             : current.bufferedSeconds
-                ? `Save voice replay (${buffered} from the last call). Right click for more`
-                : "Voice Time Machine. Right click to open your replays";
+                ? `${isStopped ? "Recording is stopped. " : ""}Save voice replay (${buffered} from before). Right click for more`
+                : isStopped
+                    ? "Recording is stopped. Click to start it"
+                    : "Voice Time Machine. Right click to open your replays";
 
     return (
         <PanelButton
@@ -527,7 +649,7 @@ function ReplayButton(props: { nameplate?: unknown; }) {
             icon={PanelIcon}
             redGlow={!!current.error && !current.capturing}
             plated={props?.nameplate != null}
-            onClick={() => current.bufferedSeconds ? saveReplay() : openReplayViewer()}
+            onClick={() => current.bufferedSeconds ? saveReplay() : isStopped ? setRecording(true) : openReplayViewer()}
             onContextMenu={(e: MouseEvent) => ContextMenuApi.openContextMenu(e, () => <ReplayMenu />)}
         />
     );
@@ -539,6 +661,7 @@ const plugin = definePlugin({
     authors: [{ name: "N3K4A", id: 358977666482831371n }],
     settings,
     managedStyle,
+    contextMenus: { "user-context": addToUserMenu },
 
     patches: [
         {
@@ -553,15 +676,13 @@ const plugin = definePlugin({
 
     flux: {
         VOICE_CHANNEL_SELECT({ channelId }: { channelId: string | null; }) {
-            voiceChannelId = channelId ?? null;
-            syncCapture();
+            setVoiceChannel(channelId ?? null);
         },
         RTC_CONNECTION_STATE({ state, context }: { state: string; context: string; }) {
             if (context !== "default" || (state !== "RTC_CONNECTED" && state !== "RTC_DISCONNECTED")) return;
             const current = SelectedChannelStore.getVoiceChannelId() ?? null;
             if (current === voiceChannelId) return;
-            voiceChannelId = current;
-            syncCapture();
+            setVoiceChannel(current);
         },
         VOICE_STATE_UPDATES({ voiceStates }: { voiceStates: Parameters<typeof onVoiceStateUpdates>[0]; }) {
             onVoiceStateUpdates(voiceStates);
@@ -616,12 +737,16 @@ const plugin = definePlugin({
 
     start() {
         running = true;
+        startedAt = Date.now();
+        joinedAt = 0;
         voiceChannelId = SelectedChannelStore.getVoiceChannelId() ?? null;
+        hasJoined = voiceChannelId != null;
         startEvents({ pushEvents: Native.pushEvents, pushParticipants: Native.pushParticipants });
         startMediaWatch();
         startActivityWatch();
         unwatchMic = watchMicDevices(syncMic);
         applyHotkey();
+        syncQueue = syncQueue.then(() => Native.attach());
         syncCapture();
         statusTimer = setInterval(refreshStatus, 1000);
         announceRecovery().then(() => Native.cleanupAutoSaves());
@@ -646,6 +771,7 @@ const plugin = definePlugin({
         status = null;
         lastSeenSaveId = -1;
         lastSeenMomentId = -1;
+        lastSeenRecordingId = -1;
     },
 
     ReplayButton: ErrorBoundary.wrap(ReplayButton, { noop: true })

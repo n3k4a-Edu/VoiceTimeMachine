@@ -118,6 +118,10 @@ export interface ReplayConfig {
     compress?: boolean;
     // Set where it is not Discord Classic, so that two Discords never write to one file
     client?: "phoenix";
+    // User ids of people whose voice is never recorded
+    excludedUsers?: string[];
+    // Whether there is anything to record right now: a voice channel, or always
+    canRecord?: boolean;
 }
 
 export interface ReplayMeta {
@@ -140,8 +144,10 @@ export interface ReplayMeta {
     events: ReplayEvent[];
     // Ranges where Discord audio was silenced because the replay viewer itself was playing and would have been recorded
     blanked?: { start: number; end: number; }[];
+    // Ranges where everybody but you was silenced, because somebody who must not be recorded was talking
+    excluded?: { start: number; end: number; }[];
     rooms?: Room[];
-    // Points where you were out of voice. That time is cut from the audio, so `t` is where the audio continues
+    // Points where you were out of voice or had stopped the recording. That time is cut from the audio, so `t` is where the audio continues
     gaps?: { t: number; durationMs: number; }[];
     recovered?: boolean;
     // Saved by automatic saving rather than by hand. Only these are ever deleted automatically
@@ -201,12 +207,20 @@ export interface RecoveryInfo {
     closedAt: number;
 }
 
+// Starting or stopping by hand. It counts for the call it was made in, and null leaves it to the settings
+export interface RecordingChoice {
+    id: number;
+    isOn: boolean | null;
+    at: number;
+}
+
 export interface ReplayStatus {
     capturing: boolean;
     error: string | null;
     bufferedSeconds: number;
     maxSeconds: number;
     lastSave: SaveResult | null;
+    recording: RecordingChoice;
     lastMoment: { id: number; ok: boolean; } | null;
     hotkeyError: string | null;
     recovery: RecoveryInfo | null;

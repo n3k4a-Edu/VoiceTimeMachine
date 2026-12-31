@@ -22,6 +22,11 @@ const SILENCE_PADDING_MS = 250;
 // Output latency means the viewer's audio reaches the capture a little after play and keeps coming briefly after pause
 const VIEWER_PAD_BEFORE_MS = 100;
 const VIEWER_PAD_AFTER_MS = 400;
+// Discord tells that somebody talks a little after their voice was already heard
+const EXCLUDED_PAD_BEFORE_MS = 500;
+// The newest sound may hold a voice that Discord has not told about yet, so it is not saved while somebody is left out
+export const EXCLUDED_MARGIN_MS = 1500;
+const EXCLUDED_PAD_AFTER_MS = 400;
 
 export interface Chunk {
     startMs: number;
@@ -48,11 +53,13 @@ export interface BufferState {
     recorded: OpenRange[];
     // When the replay viewer was playing. Its audio is in the loopback capture and gets silenced
     viewerPlayback: OpenRange[];
+    // When somebody who must not be recorded was talking. Everyone else is silenced with them, as all voices are in one track
+    excluded: OpenRange[];
     rooms: Room[];
 }
 
 export const createBufferState = (): BufferState => ({
-    loopback: [], mic: [], events: [], baseline: new Map(), recorded: [], viewerPlayback: [], rooms: []
+    loopback: [], mic: [], events: [], baseline: new Map(), recorded: [], viewerPlayback: [], excluded: [], rooms: []
 });
 
 export const msToFrames = (ms: number) => Math.round(ms * SAMPLE_RATE / 1000);
@@ -62,6 +69,53 @@ export const chunkEnd = (chunk: Chunk) => chunk.startMs + framesToMs(chunk.pcm.l
 export const eventKey = (event: ReplayEvent) => `${event.type}:${event.userId}${event.type === "activity" ? `:${event.applicationId}` : ""}`;
 const closeRanges = (ranges: OpenRange[], end: number): Range[] =>
     ranges.map(r => ({ start: r.start, end: r.end ?? end })).filter(r => r.end > r.start);
+
+function mergeRanges(ranges: OpenRange[]) {
+    const merged: OpenRange[] = [];
+    for (const range of [...ranges].sort((a, b) => a.start - b.start)) {
+        const last = merged[merged.length - 1];
+        if (!last || last.end != null && range.start > last.end) merged.push({ ...range });
+        else if (last.end != null) last.end = range.end == null ? null : Math.max(last.end, range.end);
+    }
+    return merged;
+}
+
+// Works out again when the people who must not be recorded talked. What was already silenced stays silent
+export function updateExcluded(state: BufferState, userIds: string[], now: number) {
+    const known = state.excluded.map(r => ({ start: r.start, end: r.end ?? now }));
+    const talking = new Set<string>();
+    const ranges: OpenRange[] = [];
+    const wanted = new Set(userIds);
+    const from = state.recorded[0]?.start ?? now;
+    for (const event of [...state.baseline.values(), ...state.events]) {
+        if (!wanted.has(event.userId)) continue;
+        const isOn = event.type === "speaking" ? event.on : event.type === "voice" && !event.inChannel ? false : null;
+        if (isOn == null || isOn === talking.has(event.userId)) continue;
+        const t = Math.max(from, event.t);
+        if (isOn) {
+            if (!talking.size) ranges.push({ start: t - EXCLUDED_PAD_BEFORE_MS, end: null });
+            talking.add(event.userId);
+        } else {
+            talking.delete(event.userId);
+            if (!talking.size) ranges[ranges.length - 1].end = t + EXCLUDED_PAD_AFTER_MS;
+        }
+    }
+    // An open range is worked out again above, and may have ended before now
+    state.excluded = mergeRanges([...known.filter((r, i) => state.excluded[i].end != null || !wanted.size), ...ranges]);
+}
+
+// Takes the sound out of the buffer itself, so it never reaches a file
+export function eraseExcluded({ loopback, excluded }: BufferState, now: number, since = -Infinity) {
+    for (const range of excluded) {
+        const end = range.end ?? now;
+        if (end < since) continue;
+        for (let i = loopback.length - 1; i >= 0; i--) {
+            const chunk = loopback[i];
+            if (chunkEnd(chunk) <= range.start) break;
+            if (chunk.startMs < end) chunk.pcm.fill(0, Math.max(0, msToFrames(range.start - chunk.startMs)), Math.max(0, msToFrames(end - chunk.startMs)));
+        }
+    }
+}
 
 function trimChunks(chunks: Chunk[], cutoff: number) {
     let drop = 0;
@@ -80,7 +134,7 @@ export function trimState(state: BufferState, cutoff: number) {
     }
     if (drop) state.events.splice(0, drop);
 
-    for (const key of ["recorded", "viewerPlayback"] as const) {
+    for (const key of ["recorded", "viewerPlayback", "excluded"] as const) {
         state[key] = state[key].filter(r => r.end == null || r.end >= cutoff);
         if (state[key][0] && state[key][0].start < cutoff) state[key][0].start = cutoff;
     }
@@ -283,6 +337,8 @@ export async function saveState(state: BufferState, { config, folder, participan
     const viewer = closeRanges(state.viewerPlayback, endMs)
         .map(r => ({ start: r.start - VIEWER_PAD_BEFORE_MS, end: r.end + VIEWER_PAD_AFTER_MS }));
 
+    const excludedRanges = closeRanges(state.excluded, endMs);
+
     // Each recorded piece is rendered on its own and the pieces are laid end to end, which removes the time out of voice
     const loopback = new Int16Array(totalFrames);
     let mic: Int16Array | null = null;
@@ -293,7 +349,7 @@ export async function saveState(state: BufferState, { config, folder, participan
         const inPiece = (chunk: Chunk) => chunkEnd(chunk) > piece.start && chunk.startMs < piece.end;
 
         const track = renderTrack(state.loopback.filter(inPiece), piece.start, pieceFrames[i]);
-        for (const v of viewer) {
+        for (const v of [...viewer, ...excludedRanges]) {
             const start = Math.max(v.start, piece.start);
             const end = Math.min(v.end, piece.end);
             if (end > start) track.fill(0, msToFrames(start - piece.start), msToFrames(end - piece.start));
@@ -355,11 +411,13 @@ export async function saveState(state: BufferState, { config, folder, participan
         if (room && rooms[rooms.length - 1]?.channelId !== room.channelId) rooms.push({ ...room, t: rooms.length ? place(room.t) : 0 });
     }
 
-    const blanked = viewer
+    const placed = (silent: Range[]) => silent
         .flatMap(v => pieces.map(p => ({ start: Math.max(v.start, p.start), end: Math.min(v.end, p.end) })))
         .filter(r => r.end > r.start)
         .map(r => ({ start: place(r.start), end: place(r.end) }))
         .filter(r => r.end > r.start);
+    const blanked = placed(viewer);
+    const excluded = placed(excludedRanges);
     const gaps = pieces.slice(1).map((piece, i) => ({ t: place(piece.start), durationMs: Math.round(piece.start - pieces[i].end) }));
 
     const userIds = new Set(metaEvents.filter(e => e.type !== "moment").map(e => e.userId));
@@ -376,6 +434,7 @@ export async function saveState(state: BufferState, { config, folder, participan
             events: metaEvents,
             rooms,
             blanked,
+            excluded,
             gaps: partGaps,
             firstMs: first,
             participants: partParticipants
@@ -408,6 +467,7 @@ export async function saveState(state: BufferState, { config, folder, participan
         participants: partParticipants,
         events: metaEvents,
         blanked,
+        excluded,
         rooms,
         // Capture restarts within a second (settings changes, quick reconnects) are not worth a marker,
         // and gaps at the very start or end only touch audio that silence trimming removed
@@ -433,6 +493,7 @@ interface Part {
     events: ReplayEvent[];
     rooms: Room[];
     blanked: Range[];
+    excluded: Range[];
     gaps: { t: number; durationMs: number; }[];
     // Clock time the part's audio starts. Time since the replay's last audio has none, like time out of voice or Discord restarting
     firstMs: number;
@@ -476,6 +537,7 @@ async function appendPart(folder: string, id: string, part: Part): Promise<SaveO
     const lastRoom = meta.rooms[meta.rooms.length - 1];
     if (lastRoom) [meta.guildName, meta.channelName] = [lastRoom.guildName, lastRoom.channelName];
     meta.blanked = [...meta.blanked ?? [], ...part.blanked.map(r => ({ start: r.start + offset, end: r.end + offset }))];
+    meta.excluded = [...meta.excluded ?? [], ...part.excluded.map(r => ({ start: r.start + offset, end: r.end + offset }))];
     meta.gaps = [
         ...meta.gaps ?? [],
         ...part.firstMs - previousEnd >= 1000 ? [{ t: offset, durationMs: Math.round(part.firstMs - previousEnd) }] : [],

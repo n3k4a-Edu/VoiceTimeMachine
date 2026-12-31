@@ -16,6 +16,7 @@ import type { KeyboardEvent, MouseEvent, PointerEvent } from "react";
 import { openActivity } from "./activities";
 import { ChatView } from "./chatView";
 import { createEngine, Engine, LoadedReplay } from "./engine";
+import { setExcluded, useExcluded } from "./excluded";
 import { openExportModal } from "./export";
 import { ChatIcon, DeafenIcon, FolderIcon, JoinIcon, LeaveIcon, MicOffIcon, PauseIcon, PlayIcon, StarIcon, TrashIcon, VideoIcon, VoiceChannelIcon, VolumeIcon, VolumeOffIcon } from "./icons";
 import { LiveIdentity, useLiveIdentity } from "./identity";
@@ -180,21 +181,28 @@ function openSoundMenu(e: MouseEvent, play: SoundboardPlay, jump: () => void) {
     ));
 }
 
-function openPersonMenu(e: MouseEvent, userId: string, identity: LiveIdentity, onShowPerson: (userId: string) => void) {
-    ContextMenuApi.openContextMenu(e, () => (
+function PersonMenu({ userId, identity, onShowPerson }: { userId: string; identity: LiveIdentity; onShowPerson(userId: string): void; }) {
+    const isOn = useExcluded(userId);
+    return (
         <Menu.Menu navId="vc-vr-person" onClose={ContextMenuApi.closeContextMenu} aria-label={identity.name}>
             <Menu.MenuItem id="vc-vr-person-profile" label="Open Profile" action={() => openProfile(userId)} />
             <Menu.MenuItem id="vc-vr-person-replays" label="Show All Replays With This Person" action={() => onShowPerson(userId)} />
             <Menu.MenuGroup>
                 <Menu.MenuItem id="vc-vr-person-username" label={`Copy Username (@${identity.username})`} action={() => copyWithToast(identity.username, "Username copied")} />
+                {userId !== UserStore.getCurrentUser()?.id && (
+                    <Menu.MenuCheckboxItem id="vc-vr-person-exclude" label="Don't Record Their Voice" checked={isOn} action={() => setExcluded(userId, identity.name, !isOn)} />
+                )}
                 <Menu.MenuItem id="vc-vr-person-id" label="Copy User ID" action={() => copyWithToast(userId, "User ID copied")} />
                 {identity.renamedFrom && (
                     <Menu.MenuItem id="vc-vr-person-old-name" label={`Copy Name at Recording (${identity.renamedFrom})`} action={() => copyWithToast(identity.renamedFrom!, "Name copied")} />
                 )}
             </Menu.MenuGroup>
         </Menu.Menu>
-    ));
+    );
 }
+
+const openPersonMenu = (e: MouseEvent, userId: string, identity: LiveIdentity, onShowPerson: (userId: string) => void) =>
+    ContextMenuApi.openContextMenu(e, () => <PersonMenu userId={userId} identity={identity} onShowPerson={onShowPerson} />);
 
 function VolumeControl({ label, value, disabled, title, onChange }: { label: string; value: number; disabled?: boolean; title?: string; onChange(value: number): void; }) {
     const [lastAudible, setLastAudible] = useState(100);
@@ -241,6 +249,7 @@ interface LaneRowProps {
     canSolo: boolean;
     overlaps: Segment[];
     blanked: Segment[];
+    excluded: Segment[];
     markers: Marker[];
     volume: number;
     screenVolume: number;
@@ -257,12 +266,13 @@ interface LaneRowProps {
 
 const NO_MESSAGES: ChatMessage[] = [];
 
-function LaneRow({ lane, guildId, ms, durationMs, solo, canSolo, overlaps, blanked, markers, volume, screenVolume, onScreenVolume, volumeDisabled, onVolume, onSolo, onSeekMs, onShowPerson, messages, onShowMessage }: LaneRowProps) {
+function LaneRow({ lane, guildId, ms, durationMs, solo, canSolo, overlaps, blanked, excluded, markers, volume, screenVolume, onScreenVolume, volumeDisabled, onVolume, onSolo, onSeekMs, onShowPerson, messages, onShowMessage }: LaneRowProps) {
     const { participant } = lane;
     const identity = useLiveIdentity(participant, guildId);
     const talking = isInside(lane.speaking, ms);
     const present = isInside(lane.present, ms);
     const deafened = isInside(lane.deafened, ms);
+    const isLeftOut = !lane.isSelf && lane.speaking.length > 0 && !subtract(lane.speaking, excluded).length;
     const muted = isInside(lane.muted, ms);
     const isSolo = solo === participant.id;
 
@@ -296,7 +306,7 @@ function LaneRow({ lane, guildId, ms, durationMs, solo, canSolo, overlaps, blank
                                 ? <><MicOffIcon size={12} /> Muted</>
                                 : !present
                                     ? "Not in the call"
-                                    : `Talked ${formatTime(lane.talkMs)}`}
+                                    : isLeftOut ? "Voice not recorded" : `Talked ${formatTime(lane.talkMs)}`}
                     </span>
                     <VolumeControl
                         label={participant.name}
@@ -341,6 +351,9 @@ function LaneRow({ lane, guildId, ms, durationMs, solo, canSolo, overlaps, blank
                 ))}
                 {!lane.isSelf && blanked.map((s, i) => (
                     <div key={`b${i}`} className={cl("band-blanked")} style={spanStyle(s, durationMs)} title="Not recorded: you were playing a replay in the viewer here" />
+                ))}
+                {!lane.isSelf && excluded.map((s, i) => (
+                    <div key={`x${i}`} className={cl("band-blanked")} style={spanStyle(s, durationMs)} title="Not recorded: somebody you left out of recordings was talking here" />
                 ))}
                 {lane.muted.map((s, i) => (
                     <div key={`m${i}`} className={cl("band-muted")} style={spanStyle(s, durationMs)} title={`Muted ${formatTime(s.start)} – ${formatTime(s.end)}`} />
@@ -515,6 +528,8 @@ function Player({ data, onDeleted, onShowPerson }: { data: LoadedReplay; onDelet
 
     const ms = tenths * 100;
     const blanked = useMemo(() => meta.blanked ?? [], [meta]);
+    const excluded = useMemo(() => meta.excluded ?? [], [meta]);
+    const silenced = useMemo(() => mergeSegments([...blanked, ...excluded], 0), [blanked, excluded]);
     // Nicknames come from the first server of the replay
     const nicknameGuildId = meta.rooms?.find(r => r.guildId)?.guildId ?? null;
     const rooms = useMemo<Room[]>(
@@ -533,8 +548,8 @@ function Player({ data, onDeleted, onShowPerson }: { data: LoadedReplay; onDelet
             ...(meta.gaps ?? []).map(g => ({
                 t: g.t,
                 kind: "gap" as const,
-                label: `Out ${formatTime(g.durationMs)}`,
-                title: `You were out of voice for ${formatTime(g.durationMs)}. That time is cut from the audio`
+                label: `Cut ${formatTime(g.durationMs)}`,
+                title: `Nothing was recorded for ${formatTime(g.durationMs)}, as you were out of voice or had stopped the recording. That time is cut from the audio`
             }))
         ].sort((a, b) => a.t - b.t);
 
@@ -563,8 +578,8 @@ function Player({ data, onDeleted, onShowPerson }: { data: LoadedReplay; onDelet
 
     const soloLane = lanes.find(l => l.participant.id === solo) ?? null;
     const soloSegments = useMemo(
-        () => soloLane ? computeSoloSegments(soloLane, lanes, meta.hasYou, includeOverlaps, blanked, extraSounds) : [],
-        [soloLane, lanes, meta.hasYou, includeOverlaps, blanked, extraSounds]
+        () => soloLane ? computeSoloSegments(soloLane, lanes, meta.hasYou, includeOverlaps, silenced, extraSounds) : [],
+        [soloLane, lanes, meta.hasYou, includeOverlaps, silenced, extraSounds]
     );
     const soloOverlaps = useMemo(() => {
         if (!soloLane) return [];
@@ -589,11 +604,11 @@ function Player({ data, onDeleted, onShowPerson }: { data: LoadedReplay; onDelet
         if (!skipsSilence) return [];
         const isMuted = ({ id }: { id: string; }) => (volumes[id] ?? 100) === 0;
         const muted = mergeSegments(audibleLanes.filter(s => isMuted(s) && !s.isBackground).flatMap(s => s.speech), 0);
-        const others = subtract(mergeSegments(audibleLanes.filter(s => !isMuted(s)).flatMap(s => s.speech), 0), muted);
+        const others = subtract(subtract(mergeSegments(audibleLanes.filter(s => !isMuted(s)).flatMap(s => s.speech), 0), muted), silenced);
         const self = lanes.find(l => l.isSelf);
         const mine = self && meta.hasYou && !isMuted(self.participant) ? padSegments(self.speaking, SPEECH_PAD_BEFORE_MS, SPEECH_PAD_AFTER_MS) : [];
         return mergeSegments([...others, ...mine], MIN_SILENCE_MS);
-    }, [skipsSilence, volumes, audibleLanes, lanes, meta]);
+    }, [skipsSilence, volumes, audibleLanes, lanes, meta, silenced]);
 
     // Only when asked for, and it can be taken back. People turned down to 0 stay that way
     const [evened, setEvened] = useState<Record<string, { set: number; original: number; }> | null>(null);
@@ -674,7 +689,7 @@ function Player({ data, onDeleted, onShowPerson }: { data: LoadedReplay; onDelet
         const next = solo === id ? null : id;
         setSolo(next);
         const lane = lanes.find(l => l.participant.id === next);
-        const segments = lane ? computeSoloSegments(lane, lanes, meta.hasYou, includeOverlaps, blanked, soundboard) : [];
+        const segments = lane ? computeSoloSegments(lane, lanes, meta.hasYou, includeOverlaps, silenced, soundboard) : [];
         if (segments.length) {
             const current = engine.now() * 1000;
             const turn = segments.find(s => s.end > current) ?? segments[0];
@@ -727,9 +742,10 @@ function Player({ data, onDeleted, onShowPerson }: { data: LoadedReplay; onDelet
             ms={ms}
             durationMs={durationMs}
             solo={solo}
-            canSolo={lane.speaking.length > 0 && (!lane.isSelf || meta.hasYou)}
+            canSolo={lane.isSelf ? lane.speaking.length > 0 && meta.hasYou : subtract(lane.speaking, silenced).length > 0}
             overlaps={lane === soloLane ? soloOverlaps : []}
             blanked={blanked}
+            excluded={excluded}
             markers={markers}
             volume={volumes[lane.participant.id] ?? 100}
             screenVolume={volumes[screenKey(lane.participant.id)] ?? 100}
@@ -936,6 +952,7 @@ function Player({ data, onDeleted, onShowPerson }: { data: LoadedReplay; onDelet
                         <span><i className={cl("swatch", "swatch-overlap")} /> Talked over (solo)</span>
                         <span><JoinIcon size={10} /> Joined <LeaveIcon size={10} /> Left</span>
                         {blanked.length > 0 && <span><i className={cl("swatch", "swatch-blanked")} /> Not recorded (replay playing)</span>}
+                        {excluded.length > 0 && <span><i className={cl("swatch", "swatch-blanked")} /> Not recorded (somebody left out was talking)</span>}
                         {lanes.some(l => l.streaming.length || l.screenAudio.length) && <>
                             <span><i className={cl("swatch", "swatch-live")} /> Screen share</span>
                             <span><i className={cl("swatch", "swatch-screen-audio")} /> Screen audio</span>

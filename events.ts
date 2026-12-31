@@ -7,6 +7,7 @@
 import { findStoreLazy } from "@webpack";
 import { ChannelStore, GuildMemberStore, UserStore, VoiceStateStore } from "@webpack/common";
 
+import { isExcluded } from "./excluded";
 import type { Participant, ReplayEvent, VoiceFlags } from "./types";
 
 const FLUSH_INTERVAL_MS = 500;
@@ -25,6 +26,8 @@ const ApplicationStreamingStore = findStoreLazy("ApplicationStreamingStore") as 
     getAllActiveStreamsForChannel(channelId: string): ActiveStream[];
     getViewerIds(streamKey: string): string[];
 };
+
+const SpeakingStore = findStoreLazy("SpeakingStore") as { isSpeaking(userId: string): boolean; };
 
 interface Sinks {
     pushEvents(events: ReplayEvent[]): Promise<unknown>;
@@ -115,6 +118,8 @@ function recordToggle(state: Map<string, boolean>, type: "speaking" | "screen-au
     if ((state.get(userId) ?? false) === on) return;
     state.set(userId, on);
     queue.push({ t: Date.now(), type, userId, on });
+    // Their voice has to be out of the recording before it is written anywhere
+    if (type === "speaking" && isExcluded(userId)) flush();
 }
 
 const recordSpeaking = (userId: string, on: boolean) => recordToggle(speaking, "speaking", userId, on);
@@ -194,6 +199,8 @@ export function setEventChannel(id: string | null, freshSession: boolean) {
 
     for (const state of Object.values(VoiceStateStore.getVoiceStatesForChannel(id) ?? {}) as VoiceStateLike[]) {
         recordVoice(state.userId, flagsOf(state, true));
+        // Discord only tells when that changes, and somebody can be in the middle of a sentence
+        if (SpeakingStore.isSpeaking(state.userId)) recordSpeaking(state.userId, true);
     }
 
     // Streams you were already watching before capture started

@@ -12,10 +12,10 @@ import { existsSync, mkdirSync, writeFileSync } from "fs";
 import { mkdir, open, readdir, readFile, rename, rm, rmdir, writeFile } from "fs/promises";
 import { basename, dirname, join } from "path";
 
-import { audioFile, bufferedMs, Chunk, createBufferState, DATA_FOLDER, dayFolder, eventKey, lastRecordedEnd, readMeta, recordedMsBetween, replayFrames, ReplayPaths, replayPaths, saveState, trimState, WAV_HEADER_SIZE } from "./buffer";
+import { audioFile, bufferedMs, Chunk, createBufferState, DATA_FOLDER, dayFolder, eraseExcluded, eventKey, EXCLUDED_MARGIN_MS, lastRecordedEnd, readMeta, recordedMsBetween, replayFrames, ReplayPaths, replayPaths, saveState, trimState, updateExcluded, WAV_HEADER_SIZE } from "./buffer";
 import { clearSpool, deleteRecovery, findRecovery, flushSpool, loadRecovery, spoolChunk, spoolEvents } from "./spool";
 import { target } from "./target";
-import type { AudioTrack, CompressJob, Participant, RecoveryInfo, ReplayConfig, ReplayEvent, ReplayStatus, ReplaySummary, Room, SaveResult } from "./types";
+import type { AudioTrack, CompressJob, Participant, RecordingChoice, RecoveryInfo, ReplayConfig, ReplayEvent, ReplayStatus, ReplaySummary, Room, SaveResult } from "./types";
 import { findUpdate, pullAndBuild, RELEASES_URL } from "./updater";
 
 const POLL_INTERVAL_MS = 250;
@@ -34,6 +34,8 @@ const SETTLE_MS = 11_000;
 const UNSAVED_LIMIT_MS = 10 * 60_000;
 // The recorder asks for new audio many times a second, so a longer pause means that the computer slept
 const SLEEP_MS = 30_000;
+const EXCLUDED_RECENT_MS = 5000;
+const STARTING_MS = 3000;
 const DAY_FOLDER = /^\d{4}-\d{2}-\d{2}$/;
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -74,7 +76,10 @@ let recovery: { dir: string; info: RecoveryInfo; } | null = null;
 let lastSave: SaveResult | null = null;
 let saveCounter = 0;
 let lastMoment: ReplayStatus["lastMoment"] = null;
-const shortcuts = { save: "", moment: "" };
+// Kept here so that reloading Discord does not start a recording you stopped
+let recordingChoice: RecordingChoice = { id: 0, isOn: null, at: 0 };
+let isOpening = false;
+const shortcuts = { save: "", moment: "", recording: "" };
 let hotkeyError: string | null = null;
 
 let config: ReplayConfig = {
@@ -141,9 +146,11 @@ function storeRuns(runs: CaptureRun[]) {
     for (const { startMs, samples } of runs) addChunk("loopback", { startMs, pcm: samples });
 }
 
+const excludedMargin = () => config.excludedUsers?.length ? EXCLUDED_MARGIN_MS : 0;
+
 function closeRecording(end = Date.now()) {
     const last = live.recorded[live.recorded.length - 1];
-    if (last && last.end == null) last.end = Math.max(last.start, end);
+    if (last && last.end == null) last.end = Math.max(last.start, end - excludedMargin());
 }
 
 function stopTimers() {
@@ -153,7 +160,10 @@ function stopTimers() {
     pollTimer = spoolTimer = autoTimer = null;
 }
 
-const spoolNow = () => flushSpool(live, participants, config, autoSavedUntil, trimCutoff());
+function spoolNow() {
+    eraseExcluded(live, Date.now());
+    return flushSpool(live, participants, config, autoSavedUntil, trimCutoff());
+}
 
 // Saves everything recorded since the last automatic save once a full part is ready, or whatever is left when `final`
 // Periods follow the clock (on the hour for hourly files) and always end at midnight, so every day is separate
@@ -332,17 +342,30 @@ function poll() {
         autoSave(lastRecordedEnd(live)).then(spoolNow);
     }
 
+    // Somebody still talking may have stopped a moment ago
+    eraseExcluded(live, now - EXCLUDED_MARGIN_MS, now - EXCLUDED_RECENT_MS);
     if (capturing) trimLive();
 }
 
-export async function start(_: IpcMainInvokeEvent): Promise<{ ok: boolean; fresh?: boolean; error?: string; }> {
+// choiceId is the choice this follows. After a newer one it does nothing, so a recording that was just stopped stays off
+export async function start(_: IpcMainInvokeEvent, choiceId?: number): Promise<{ ok: boolean; fresh?: boolean; isOutdated?: boolean; error?: string; }> {
+    const isOutdated = () => choiceId != null && choiceId !== recordingChoice.id;
+    if (isOutdated()) return { ok: true, isOutdated: true };
     if (capturing) return { ok: true, fresh: false };
 
+    isOpening = true;
     try {
         await loadAddon().open(target.pid);
     } catch (e) {
         captureError = e instanceof Error ? e.message : String(e);
         return { ok: false, error: captureError };
+    } finally {
+        isOpening = false;
+    }
+    if (isOutdated()) {
+        addon!.close();
+        addon!.drain();
+        return { ok: true, isOutdated: true };
     }
 
     captureError = null;
@@ -351,6 +374,7 @@ export async function start(_: IpcMainInvokeEvent): Promise<{ ok: boolean; fresh
     trimLive();
     endOldStates(lastPollAt);
     live.recorded.push({ start: lastPollAt, end: null });
+    updateExcluded(live, config.excludedUsers ?? [], lastPollAt);
     noteRoom();
     pollTimer = setInterval(poll, POLL_INTERVAL_MS);
     spoolTimer = setInterval(spoolNow, SPOOL_INTERVAL_MS);
@@ -374,7 +398,17 @@ export async function stop(_: IpcMainInvokeEvent) {
 }
 
 export function configure(_: IpcMainInvokeEvent, newConfig: Partial<ReplayConfig>) {
+    const before = config.excludedUsers?.join() ?? "";
     config = { ...config, ...newConfig };
+    if ((config.excludedUsers?.join() ?? "") !== before) {
+        if (capturing) poll();
+        const now = Date.now();
+        // Somebody allowed again in the middle of talking was still left out until now
+        for (const range of live.excluded) range.end ??= now;
+        updateExcluded(live, config.excludedUsers ?? [], now);
+        // The copy for after a crash has to know too, also when nothing is recorded anymore
+        if (live.recorded.length) spoolNow();
+    }
     noteRoom();
     if (capturing) trimLive();
 }
@@ -393,6 +427,7 @@ export function pushEvents(_: IpcMainInvokeEvent, newEvents: ReplayEvent[]) {
     live.events.push(...events);
     if (isLate) live.events.sort((a, b) => a.t - b.t);
     spoolEvents(events);
+    if (events.some(e => config.excludedUsers?.includes(e.userId) && (e.type === "speaking" || e.type === "voice"))) updateExcluded(live, config.excludedUsers!, Date.now());
 }
 
 export function pushParticipants(_: IpcMainInvokeEvent, newParticipants: Participant[]) {
@@ -420,7 +455,7 @@ async function saveReplay(seconds?: number): Promise<SaveResult> {
             config,
             folder: replayFolder(),
             participants,
-            endMs: capturing ? Date.now() : lastRecordedEnd(live),
+            endMs: capturing ? Date.now() - excludedMargin() : lastRecordedEnd(live),
             seconds
         });
         return { id, ...result };
@@ -452,6 +487,38 @@ async function saveFromHotkey() {
 export function markMoment(_: IpcMainInvokeEvent) {
     lastMoment = { id: (lastMoment?.id ?? 0) + 1, ok: capturing };
     pushEvents(_, [{ t: Date.now(), type: "moment", userId: config.selfId }]);
+}
+
+export const getRecordingChoice = (_: IpcMainInvokeEvent) => recordingChoice;
+
+export function setRecordingChoice(_: IpcMainInvokeEvent, isOn: boolean | null) {
+    return recordingChoice = { id: recordingChoice.id + 1, isOn, at: Date.now() };
+}
+
+// Discord was reloaded while recording went on. Who was talking is not known anymore until it is told again
+export function attach(_: IpcMainInvokeEvent) {
+    if (!capturing) return;
+    const now = Date.now();
+    endOldStates(now);
+    updateExcluded(live, config.excludedUsers ?? [], now);
+}
+
+// Stopping happens right here. Starting is up to the renderer, which also opens the microphone
+async function toggleFromHotkey() {
+    // A second press right after the first takes it back, although nothing is recorded yet
+    const isStarting = isOpening || recordingChoice.isOn === true && Date.now() - recordingChoice.at < STARTING_MS;
+    const isOn = !capturing && !isStarting;
+    const canStart = !isOn || !!config.canRecord;
+    if (canStart) {
+        setRecordingChoice(null!, isOn);
+        if (!isOn) await stop(null!);
+    }
+    if (BrowserWindow.getFocusedWindow() || !Notification.isSupported()) return;
+    new Notification({
+        title: !canStart ? "Nothing to record" : isOn ? "Starting to record" : "Recording stopped",
+        body: !canStart ? "Join a voice channel first" : isOn ? "Press the shortcut again to stop" : "Press the shortcut again to start",
+        silent: true
+    }).show();
 }
 
 function markFromHotkey() {
@@ -713,6 +780,10 @@ function isUsable(accelerator: string) {
     return modifiers.every(m => MODIFIER.test(m)) && (key.length > 1 || key !== "" && modifiers.some(m => !/^shift$/i.test(m)));
 }
 
+export function setRecordingHotkey(_: IpcMainInvokeEvent, accelerator: string) {
+    return useShortcut("recording", accelerator, toggleFromHotkey);
+}
+
 function useShortcut(kind: keyof typeof shortcuts, accelerator: string, action: () => void) {
     if (shortcuts[kind]) globalShortcut.unregister(shortcuts[kind]);
     shortcuts[kind] = "";
@@ -747,6 +818,7 @@ export function getStatus(_: IpcMainInvokeEvent): ReplayStatus {
         maxSeconds: config.maxSeconds,
         lastSave,
         lastMoment,
+        recording: recordingChoice,
         hotkeyError,
         recovery: recovery?.info ?? null,
         autoSave: { minutes: config.autoSaveMinutes, lastAt: lastAutoSaveAt, lastError: lastAutoSaveError }
@@ -784,6 +856,8 @@ export async function openFolder(_: IpcMainInvokeEvent) {
 export async function shutdown(_: IpcMainInvokeEvent) {
     setHotkey(_, "");
     setMomentHotkey(_, "");
+    setRecordingHotkey(_, "");
+    setRecordingChoice(_, null);
     await stop(_);
     Object.assign(live, createBufferState());
     autoSavedUntil = autoSavingUntil = 0;

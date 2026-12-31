@@ -11,7 +11,7 @@ import { mkdir, readdir, readFile, rm, unlink } from "fs/promises";
 import { uptime } from "os";
 import { join } from "path";
 
-import { BufferState, Chunk, chunkEnd, createBufferState, eventKey, lastRecordedEnd, OpenRange, recordedMsBetween, roomsLabel, writeAtomic } from "./buffer";
+import { BufferState, Chunk, chunkEnd, createBufferState, eventKey, EXCLUDED_MARGIN_MS, lastRecordedEnd, OpenRange, recordedMsBetween, roomsLabel, writeAtomic } from "./buffer";
 import type { Participant, RecoveryInfo, ReplayConfig, ReplayEvent, Room } from "./types";
 
 const SPOOL_DIR = join(DATA_DIR, "voiceTimeMachine", "spool");
@@ -24,6 +24,8 @@ interface SpoolMeta {
     config: ReplayConfig;
     recorded: OpenRange[];
     viewerPlayback: OpenRange[];
+    // Missing in copies from before people could be left out
+    excluded?: OpenRange[];
     rooms: Room[];
     baseline: ReplayEvent[];
     participants: Participant[];
@@ -95,6 +97,7 @@ async function flushNow(state: BufferState, participants: Map<string, Participan
         config,
         recorded: state.recorded,
         viewerPlayback: state.viewerPlayback,
+        excluded: state.excluded,
         rooms: state.rooms,
         baseline: [...state.baseline.values()],
         participants: [...participants.values()],
@@ -185,8 +188,10 @@ export async function loadRecovery(dir: string) {
 
     const state = createBufferState();
     // The run ended without closing its ranges, so they end at the last time state was written
-    state.recorded = rangesUpTo(meta.recorded, meta.savedAt);
+    // Somebody left out may have begun to talk right before it, without Discord telling yet
+    state.recorded = rangesUpTo(meta.recorded, meta.savedAt - (meta.config.excludedUsers?.length ? EXCLUDED_MARGIN_MS : 0));
     state.viewerPlayback = rangesUpTo(meta.viewerPlayback, meta.savedAt);
+    state.excluded = rangesUpTo(meta.excluded ?? [], meta.savedAt);
     state.rooms = meta.rooms;
     for (const event of meta.baseline) state.baseline.set(eventKey(event), event);
 

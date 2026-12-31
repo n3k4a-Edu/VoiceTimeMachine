@@ -63,6 +63,10 @@ export const LeaveIcon = (props: IconProps) => <Icon {...props}><path d="M12 20 
 
 export const TrashIcon = (props: IconProps) => <Icon {...props}><path d="M9 3a1 1 0 0 0-1 1v1H4a1 1 0 0 0 0 2h1v12a3 3 0 0 0 3 3h8a3 3 0 0 0 3-3V7h1a1 1 0 1 0 0-2h-4V4a1 1 0 0 0-1-1H9Zm1 6a1 1 0 0 1 1 1v7a1 1 0 1 1-2 0v-7a1 1 0 0 1 1-1Zm4 0a1 1 0 0 1 1 1v7a1 1 0 1 1-2 0v-7a1 1 0 0 1 1-1Z" /></Icon>;
 
+export const RecordIcon = (props: IconProps) => <Icon {...props}><circle cx="12" cy="12" r="7" /></Icon>;
+
+export const StopIcon = (props: IconProps) => <Icon {...props}><rect x="6" y="6" width="12" height="12" rx="2" /></Icon>;
+
 export const StarIcon = (props: IconProps) => <Icon {...props}><path d="m12 2 3.1 6.3 6.9 1-5 4.9 1.2 6.8-6.2-3.2L5.8 21 7 14.2 2 9.3l6.9-1L12 2Z" /></Icon>;
 
 export const ChatIcon = (props: IconProps) => <Icon {...props}><path d={CHAT_PATH} /></Icon>;
