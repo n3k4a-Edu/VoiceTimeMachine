@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.5.0
+## 1.4.2
 
 - **Stop and start recording at any time**, from the menu of the replay button or with `Ctrl+Alt+Shift+S`. What was recorded so far can still be saved. The next call goes by the settings again
 - **Record only when you start it.** A new choice under "When it records" in the settings. Recording every call on its own stays the default

@@ -48,6 +48,8 @@ VoiceTimeMachine keeps the last minutes of your voice channel while you talk. Wh
 - **Mark a moment.** Press `Ctrl+Alt+Shift+M` when something good happens, and find it again with one click instead of searching an hour.
 - **Survives a crash.** The recording is mirrored to disk every 10 seconds and offered back when Discord starts again. Leaving and rejoining a call continues it.
 
+<img src="docs/images/stop.png" alt="The menu of the replay button, with Stop Recording at the top" width="280">
+
 ### Look back
 
 - **A timeline for every person.** Who talked, muted, deafened, joined and left, and when.
