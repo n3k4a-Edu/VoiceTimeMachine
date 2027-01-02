@@ -1,57 +1,191 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" dir="ltr">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>VoiceTimeMachine</title>
 <meta name="description" content="Go back to any moment of a Discord voice call. Instant replay, timeline and video export, as a Vencord plugin.">
+<meta name="theme-color" content="#0f1016">
 <meta property="og:title" content="VoiceTimeMachine">
 <meta property="og:description" content="Go back to any moment of a Discord voice call. A Vencord plugin by N3K4A.">
 <meta property="og:image" content="https://n3k4a-edu.github.io/VoiceTimeMachine/cover-en.jpg">
 <meta name="twitter:card" content="summary_large_image">
 <link rel="icon" href="logo.svg">
-<style>
-:root { color-scheme: dark; --bg: #0f1016; --text: #fff6ee; --dim: #b3ada6; --accent: #ff5a36; }
-* { box-sizing: border-box; }
-body { margin: 0; min-height: 100vh; display: grid; align-content: center; justify-items: center; gap: 24px; padding: 28px 16px; background: radial-gradient(900px 600px at 50% 20%, #ff5a3638, transparent 70%), var(--bg); color: var(--text); font-family: "Segoe UI", Tahoma, system-ui, sans-serif; }
-header { display: flex; align-items: center; gap: 14px; }
-header img { width: 52px; height: 52px; }
-h1 { margin: 0; font-size: clamp(24px, 4vw, 36px); }
-video { width: min(1120px, 100%); aspect-ratio: 16 / 9; background: #000; border-radius: 16px; box-shadow: 0 30px 90px #000a, 0 0 0 1px #ffffff1f; }
-nav { display: flex; flex-wrap: wrap; justify-content: center; gap: 12px; }
-a, button { min-height: 46px; display: inline-flex; align-items: center; padding: 0 22px; border-radius: 12px; border: 1px solid #ffffff2e; background: #1a1b22; color: var(--text); font: 600 16px/1 inherit; font-family: inherit; text-decoration: none; cursor: pointer; }
-a:hover, button:hover { border-color: var(--accent); }
-a:focus-visible, button:focus-visible { outline: 3px solid var(--accent); outline-offset: 3px; }
-button[aria-pressed=true], a.main { background: #d63c1a; border-color: #d63c1a; color: #fff; }
-p { margin: 0; color: var(--dim); text-align: center; }
-</style>
+<link rel="stylesheet" href="style.css">
+<script>document.documentElement.classList.add("js");</script>
 </head>
 <body>
-<header><img src="logo.svg" alt=""><h1>VoiceTimeMachine</h1></header>
-<nav><button id="en">English</button><button id="ar" lang="ar">العربية</button></nav>
-<video id="video" controls playsinline preload="metadata"></video>
-<p id="line"></p>
-<nav><a class="main" id="repo" href="https://github.com/n3k4a-Edu/VoiceTimeMachine">Get it on GitHub</a><a href="https://discord.com/users/358977666482831371">N3K4A</a></nav>
-<script>
-const texts = {
-    en: ["Go back to any moment of a Discord voice call.", "Get it on GitHub", "ltr"],
-    ar: ["ارجع لأي لحظة في مكالمات ديسكورد.", "نزله من GitHub", "rtl"]
-};
-const video = document.getElementById("video");
-function show(lang, play) {
-    const [line, repo, dir] = texts[lang];
-    document.documentElement.lang = lang;
-    document.getElementById("line").textContent = line;
-    document.getElementById("line").dir = dir;
-    document.getElementById("repo").textContent = repo;
-    for (const id of ["en", "ar"]) document.getElementById(id).setAttribute("aria-pressed", id === lang);
-    video.poster = `cover-${lang}.jpg`;
-    video.src = `VoiceTimeMachine-${lang}.mp4`;
-    // Browsers may refuse sound without a click on this page; the cover and the play button stay then
-    if (play) video.play().catch(() => { });
-}
-for (const id of ["en", "ar"]) document.getElementById(id).onclick = () => { history.replaceState(null, "", `#${id}`); show(id, true); };
-show(location.hash === "#ar" ? "ar" : "en", true);
-</script>
+<a class="skip" href="#main" data-t="skip">Skip to the page</a>
+
+<header class="bar">
+<a class="brand" href="#top"><img src="logo.svg" alt="" width="34" height="34"><span>VoiceTimeMachine</span></a>
+<nav>
+<a href="#film" data-t="navFilm">Film</a>
+<a href="#tour" data-t="navTour">What it does</a>
+<a href="#install" data-t="navInstall">Install</a>
+</nav>
+<div class="langs" role="group" aria-label="Language">
+<button type="button" data-lang="en" aria-pressed="true">English</button>
+<button type="button" data-lang="ar" lang="ar" aria-pressed="false">العربية</button>
+</div>
+<i class="progress" aria-hidden="true"></i>
+</header>
+
+<main id="main">
+
+<section class="hero" id="top">
+<div class="hero-text">
+<h1 data-t="h1">Go back to any moment of the call</h1>
+<div class="hero-row">
+<p data-t="lead">VoiceTimeMachine keeps the last minutes of your Discord voice call, so you can save what already happened.</p>
+<div class="actions">
+<a class="button main" href="https://github.com/n3k4a-Edu/VoiceTimeMachine/releases/latest" data-t="download">Download</a>
+<button class="button" type="button" id="watch" data-t="watch">Watch the film</button>
+</div>
+</div>
+</div>
+
+<div class="tape" id="tape" dir="ltr">
+<div class="tape-top"><output id="clock">0:00</output><span id="state" data-t="recording">Recording</span></div>
+<div class="lanes">
+<ul aria-hidden="true"><li>Milo</li><li>Juno</li><li>Nova</li><li>Otis</li></ul>
+<div class="track">
+<canvas id="wave" aria-hidden="true"></canvas>
+<i class="head" id="head" aria-hidden="true"></i>
+<p class="said" id="said" aria-live="off"><b></b><span></span></p>
+<input id="scrub" type="range" min="0" max="40" step="0.1" value="0" data-label="scrub" aria-label="Moment of the call">
+</div>
+</div>
+</div>
+</section>
+
+<section class="film" id="film">
+<h2 class="rise" data-t="filmTitle">See it in a call</h2>
+<video id="video" class="rise" controls playsinline preload="none" poster="cover-en.jpg" src="VoiceTimeMachine-en.mp4"></video>
+</section>
+
+<section class="tour" id="tour">
+<div class="tour-head">
+<h2 class="rise" data-t="tourTitle">The whole call, laid out in front of you</h2>
+</div>
+<div class="tour-body">
+<div class="stage" dir="ltr">
+<div class="screen">
+<img class="on" data-shot="viewer" src="img/viewer.webp" width="1640" height="1197" loading="lazy" alt="The replay viewer with a timeline for each person in the call">
+<img data-shot="chat" src="img/chat.webp" width="1640" height="1197" loading="lazy" alt="The chat of the voice channel next to the replay">
+<img data-shot="activity" src="img/activity.webp" width="800" height="582" loading="lazy" alt="A timeline with a row for Watch Together and two marked moments">
+</div>
+</div>
+<ol class="steps">
+<li data-shot="viewer" data-x=".62" data-y=".68" data-z="1.32"><h3 data-t="t1">A line for every person</h3><p data-t="t1p">Who talked, muted, joined and left, second by second. You see who said it before you even press play.</p></li>
+<li data-shot="viewer" data-x=".36" data-y=".62" data-z="1.95"><h3 data-t="t2">Hear one person alone</h3><p data-t="t2p">Solo plays only the moments when nobody else talks over them. Everybody has a volume of their own.</p></li>
+<li data-shot="chat" data-x=".62" data-y=".62" data-z="1.3"><h3 data-t="t3">The chat plays along</h3><p data-t="t3p">Messages, pictures, stickers, reactions, edits and deletes appear at the second they happened.</p></li>
+<li data-shot="activity" data-x=".55" data-y=".42" data-z="1.22"><h3 data-t="t4">Stars on the good moments</h3><p data-t="t4p">Press a shortcut when something happens. Later one click takes you there, instead of searching an hour.</p></li>
+<li data-shot="viewer" data-x=".1" data-y=".5" data-z="1.75"><h3 data-t="t5">Every call in one list</h3><p data-t="t5p">Sorted by server and day. Search for a person to see every call they were in.</p></li>
+</ol>
+</div>
+</section>
+
+<section class="keeps">
+<h2 class="rise" data-t="keepsTitle">It looks after itself</h2>
+<div class="bento">
+<article class="cell size rise" id="size">
+<h3 data-t="sizeTitle">Ten times smaller files</h3>
+<div class="weights" dir="ltr">
+<p class="was"><i></i><span><b>346</b> MB</span></p>
+<p class="now"><i></i><span><b id="mb" data-to="27">27</b> MB</span></p>
+</div>
+<p data-t="sizeText">One hour of a call before and after its file is made smaller, which happens on its own once the hour is complete.</p>
+</article>
+<article class="cell crash rise">
+<p class="big"><b dir="ltr">10</b> <span data-t="seconds">seconds</span></p>
+<h3 data-t="crashTitle">Discord crashed?</h3>
+<p data-t="crashText">A copy goes to your disk every 10 seconds, and is offered back when Discord starts again.</p>
+</article>
+<article class="cell day rise">
+<div class="hours" aria-hidden="true"></div>
+<h3 data-t="dayTitle">All day, by the hour</h3>
+<p data-t="dayText">One file per hour, one folder per day. Automatic files are deleted after 7 days or when you choose. What you save stays.</p>
+</article>
+<article class="cell out rise">
+<div><h3 data-t="outTitle">Somebody does not want to be recorded?</h3>
+<p data-t="outText">Right click them and choose Don't Record Their Voice. Whoever talks at the same moment is left out for that moment too.</p></div>
+<img dir="ltr" src="img/left-out.webp" width="772" height="342" loading="lazy" alt="The timeline with striped parts where somebody left out was talking">
+</article>
+</div>
+</section>
+
+<section class="share">
+<div class="share-text">
+<h2 class="rise" data-t="shareTitle">The best part becomes a video</h2>
+<p class="rise" data-t="shareText">Drag the start and the end on the drawn sound, hear it, export it. All of it inside Discord, without an editor.</p>
+</div>
+<figure class="reveal" dir="ltr">
+<img class="frame" src="img/video.webp" width="1600" height="900" loading="lazy" alt="A frame of an exported video with the people in the call and the chat">
+<img class="panel" src="img/export.webp" width="602" height="625" loading="lazy" alt="The export window with the chosen part between two handles">
+</figure>
+<dl class="facts rise">
+<div><dt data-t="f1">480p to 1080p</dt><dd data-t="f1p">Up to 30 frames per second, or only the sound</dd></div>
+<div><dt data-t="f2">Up to 200 people</dt><dd data-t="f2p">Stages with their audience too</dd></div>
+<div><dt data-t="f3">Your colors</dt><dd data-t="f3p">The video follows your Discord theme</dd></div>
+</dl>
+</section>
+
+<section class="keys" id="keys">
+<h2 class="rise" data-t="keysTitle">Three shortcuts, also from inside a game</h2>
+<p class="rise" data-t="keysText">Try them: press one here, or on your keyboard. You can change them in the settings.</p>
+<div class="combos rise">
+<button type="button" data-key="R"><span dir="ltr"><kbd>Ctrl</kbd><kbd>Alt</kbd><kbd>Shift</kbd><kbd>R</kbd></span><em data-t="k1">Save the replay</em></button>
+<button type="button" data-key="M"><span dir="ltr"><kbd>Ctrl</kbd><kbd>Alt</kbd><kbd>Shift</kbd><kbd>M</kbd></span><em data-t="k2">Mark this moment</em></button>
+<button type="button" data-key="S"><span dir="ltr"><kbd>Ctrl</kbd><kbd>Alt</kbd><kbd>Shift</kbd><kbd>S</kbd></span><em data-t="k3">Stop, or start again</em></button>
+</div>
+</section>
+
+<section class="install" id="install">
+<h2 class="rise" data-t="installTitle">Install it</h2>
+<div class="ways rise" role="tablist">
+<button type="button" role="tab" id="tab-easy" aria-controls="easy" aria-selected="true" data-t="easy">With N3kCord, no terminal</button>
+<button type="button" role="tab" id="tab-own" aria-controls="own" aria-selected="false" tabindex="-1" data-t="own">With your own Vencord build</button>
+</div>
+<div class="way" id="easy" role="tabpanel" aria-labelledby="tab-easy">
+<ol>
+<li data-h="i1">Download <b>VoiceTimeMachine.zip</b> and extract it.</li>
+<li data-h="i2">In <a href="https://github.com/n3k4a-Edu/N3kCord">N3kCord</a>, choose <b>Install custom plugins</b> and pick the extracted folder.</li>
+<li data-h="i3">Turn on <b>VoiceTimeMachine</b>, install, and open Discord.</li>
+</ol>
+</div>
+<div class="way" id="own" role="tabpanel" aria-labelledby="tab-own" hidden>
+<p data-h="ownText">Install Vencord <a href="https://docs.vencord.dev/installing/">from source</a> first. Then, in its folder:</p>
+<div class="code" dir="ltr"><pre><code id="code">git clone https://github.com/n3k4a-Edu/VoiceTimeMachine src/userplugins/voiceTimeMachine.desktop
+pnpm build</code></pre><button type="button" id="copy" data-t="copy">Copy</button></div>
+<p data-t="ownEnd">Restart Discord and turn it on in Settings, Vencord, Plugins.</p>
+</div>
+<p class="note" data-t="needs">For Windows 10 (2004 or newer) and Windows 11, 64-bit, with the Discord desktop app. Client mods are against Discord's Terms of Service, so use them at your own risk.</p>
+</section>
+
+<section class="asks">
+<h2 class="rise" data-t="asksTitle">Questions</h2>
+<div class="list rise">
+<details><summary data-t="q1">Is it okay to record people?</summary><p data-t="a1">Tell them first. In many places, recording a call without consent is illegal. Everything stays on your computer, and nothing is uploaded unless you send it yourself.</p></details>
+<details><summary data-t="q2">Does it slow down my game?</summary><p data-t="a2">It records only sound and a list of events. No video is made while you play, only later when you export.</p></details>
+<details><summary data-t="q3">How much space does it need?</summary><p data-t="a3">About 30 MB for an hour, or 60 MB with your microphone. The hour still being recorded and replays you save yourself take about 350 MB per hour, or twice that with your microphone.</p></details>
+<details><summary data-t="q4">Does it work on macOS or Linux?</summary><p data-t="a4">No. Recording a single app uses a Windows feature.</p></details>
+</div>
+</section>
+</main>
+
+<footer>
+<img src="logo.svg" alt="" width="56" height="56">
+<p data-t="foot">Free and open source. If it saved a moment for you, a star helps others find it.</p>
+<nav>
+<a href="https://github.com/n3k4a-Edu/VoiceTimeMachine" data-t="star">Star it on GitHub</a>
+<a href="https://github.com/n3k4a-Edu/N3kCord">N3kCord</a>
+<a href="https://github.com/n3k4a-Edu/VoiceTimeMachine/issues/new/choose" data-t="issue">Report a problem</a>
+<a href="https://discord.com/users/358977666482831371">N3K4A</a>
+</nav>
+<small data-t="small">Not affiliated with Discord or Vencord. The people and voices on this page are made up.</small>
+</footer>
+<script src="texts.js"></script>
+<script src="page.js"></script>
 </body>
 </html>
